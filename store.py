@@ -1,0 +1,97 @@
+"""Persistent file index in SQLite.
+
+The index holds derived data only. Settings, playlists and manual labels stay
+in library.json, so a damaged index can be set aside and rebuilt by rescanning.
+"""
+import sqlite3
+import time
+from contextlib import closing
+
+SCHEMA = 1
+SUMMARY = ("scanned", "seconds", "count", "folders", "added", "changed", "removed")
+
+
+class NewerIndex(Exception):
+    """The index was written by a newer Luma. Leave it untouched."""
+
+
+def connect(path):
+    db = sqlite3.connect(path, timeout=15)
+    try:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA:
+            raise NewerIndex()
+        if version < SCHEMA:
+            db.executescript(f"""
+                DROP TABLE IF EXISTS files;
+                DROP TABLE IF EXISTS scans;
+                CREATE TABLE files(
+                    fid TEXT PRIMARY KEY,
+                    path TEXT NOT NULL,
+                    cat TEXT NOT NULL,
+                    ext TEXT NOT NULL,
+                    size INTEGER NOT NULL,
+                    modified INTEGER NOT NULL,
+                    indexed INTEGER NOT NULL
+                ) WITHOUT ROWID;
+                CREATE TABLE scans(
+                    id INTEGER PRIMARY KEY,
+                    scanned INTEGER NOT NULL,
+                    seconds REAL NOT NULL,
+                    count INTEGER NOT NULL,
+                    folders INTEGER NOT NULL,
+                    errors INTEGER NOT NULL,
+                    added INTEGER NOT NULL,
+                    changed INTEGER NOT NULL,
+                    removed INTEGER NOT NULL
+                );
+                PRAGMA user_version = {SCHEMA};
+            """)
+        return db
+    except BaseException:
+        db.close()
+        raise
+
+
+def _set_aside(path):
+    # Keep the damaged file for diagnosis instead of deleting it.
+    for suffix in ("", "-journal"):
+        source = path.with_name(path.name + suffix)
+        if source.exists():
+            source.replace(path.with_name(f"{path.name}.damaged-{int(time.time())}{suffix}"))
+
+
+def load(path):
+    """Return (files, last scan summary). Rebuilds a damaged index."""
+    for attempt in range(2):
+        try:
+            with closing(connect(path)) as db:
+                files = {fid: [p, cat, ext, size, modified, indexed]
+                         for fid, p, cat, ext, size, modified, indexed in db.execute("SELECT * FROM files")}
+                row = db.execute(f"SELECT {', '.join(SUMMARY)} FROM scans ORDER BY id DESC LIMIT 1").fetchone()
+                return files, dict(zip(SUMMARY, row)) if row else {}
+        except sqlite3.OperationalError:
+            raise  # Locked or unreadable. Not evidence of damage.
+        except sqlite3.DatabaseError:
+            if attempt:
+                raise
+            _set_aside(path)
+
+
+def save(path, files, upserts, removed, summary, full=False):
+    """Apply one scan in a single transaction. full=True rewrites every row.
+
+    summary=None records a live update: rows change but no scan is logged."""
+    with closing(connect(path)) as db, db:
+        if full:
+            db.execute("DELETE FROM files")
+            upserts = files.keys()
+        else:
+            db.executemany("DELETE FROM files WHERE fid = ?", ((fid,) for fid in removed))
+        db.executemany("INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       ((fid, *files[fid]) for fid in upserts))
+        if summary is None:
+            return
+        db.execute("INSERT INTO scans(scanned, seconds, count, folders, errors, added, changed, removed) "
+                   "VALUES (:scanned, :seconds, :count, :folders, :errors, :added, :changed, :removed)", summary)
+        db.execute("DELETE FROM scans WHERE id <= (SELECT MAX(id) FROM scans) - 100")

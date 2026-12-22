@@ -1,0 +1,62 @@
+Luma — repository instructions for Codex
+Mission
+Build a private, offline library for Windows 10 and 11. Help people browse media and documents scattered across local folders, internal disks, USB drives and external SSDs. Keep setup simple and protect originals. Use the current user request to determine the scope of each task. The roadmap guides future work and does not automatically authorize a rewrite.
+Start here
+- Inspect the repository, current changes, README and relevant tests before editing. Preserve unrelated changes.
+- The v0.2 baseline uses Python 3.12+, a loopback HTTP server in app.py, HTML/CSS/JavaScript in index.html, Start.bat, check.py and README.txt. Verify the checkout before relying on these names.
+- From the project root on Windows, run py -3.12 check.py for the backend smoke test and .\Start.bat to launch. With an appropriate Python installation, equivalent commands are python check.py and python app.py. Stop the server with Ctrl+C.
+- Preserve the existing configuration at %LOCALAPPDATA%\LumaLocal\library.json, including source paths, playlists and manual labels. Test changes with temporary profiles and fixture folders.
+- For implementation tasks, explain the approach briefly, then implement, test and document the change. Keep the launcher working across increments.
+Data protection
+- Scanning and classification are read-only operations on originals. Never automatically move, rename, delete, overwrite or edit source files. Removing a source only removes it from the library.
+- Future physical organization requires a preview of every change, collision handling, explicit confirmation, an operation log and an undo plan.
+- Store configuration, thumbnails, indexes and progress separately from source files. Back up existing settings before migration. Make migrations repeatable and recoverable.
+- Keep runtime processing local. No telemetry, remote viewers, external analytics, required accounts, CDN assets, Docker or external database services. Bundle runtime assets.
+- Bind the server to loopback. Validate requests and origins. Serve registered files by ID and verify resolved paths remain inside registered roots at access time. Reject traversal and symlink or junction escapes. Treat filenames, metadata and document contents as untrusted. Never execute embedded code or macros.
+- Keep private paths, access tokens, media and personal metadata out of commits, screenshots and diagnostic reports.
+Navigation and classification
+Keep exactly four primary content sections. Home, search, settings and source management are utilities. Exclude archives, executables and system files from normal browsing.
+Section	Collections and filters
+Videos	Movies, Knowledge & Learning, Unsorted
+Music	Songs, albums, artists, playlists, favourites
+Pictures	Photos, Screenshots
+Documents	PDF, Word, Excel, PowerPoint, text, other documents
+Some collections are planned. Expose controls only when they work end to end.
+
+Apply classification in this order. Prefer manual overrides, then valid saved classifications, user rules, folder structure, filename patterns, embedded metadata and optional offline models. Invalidate automatic results when relevant rules or inputs change. Leave ambiguous videos in Unsorted. Let users reset overrides to Automatic. Preserve manual choices through rescans and restarts.
+Next milestone — v0.3 interface
+When asked to implement v0.3, prioritize the interface and integrate it with the working local backend.
+1. Audit source management, scanning, preview and playback flows. Record baseline test results.
+2. Separate navigation, library data access, filters, media cards, viewers and the playback queue. Keep playback state independent of the active section.
+3. Build a collapsible sidebar, global search, an accessible source manager and a responsive home screen. Make adding a folder the first action for an empty library.
+4. Use real local content in the featured banner and horizontal collections. Start with available data. Distinguish recently modified files from newly indexed files. Show Continue Watching, Continue Learning, recently played tracks, favourites, recent documents and photo memories only when supported by real records.
+5. Retain section search, filtering, sorting, category corrections, playlist editing, picture navigation and document previews. Keep music playing during navigation. Pause it when video playback starts.
+6. Show scan progress, cancellation, offline drives, unsupported formats, empty searches and recoverable errors clearly. Avoid placeholder buttons and production demo records.
+7. Verify the flows below and update setup instructions, the changelog and known limitations.
+Visual direction
+Create an original cinematic interface inspired by Netflix browsing and Spotify playback. Use landscape video previews, square album art, a photo gallery and compact document rows. Prefer real local artwork with attractive, legible fallbacks. Keep file details available without crowding cards.
+
+Use midnight backgrounds #080B10, sidebar #10141C, cards #181D27, lime #A5FF79, cyan #00D9FF, violet #8B5CF6, primary text #F5F7FA and secondary text #9CA3AF. Keep gradients and motion subtle. Provide visible keyboard focus, accessible names, readable contrast, reduced motion and keyboard navigation. Support widescreen and narrow windows. Keep the bottom player clear of content.
+Engineering direction
+- Keep dependencies proportional to the task. Evaluate React, strict TypeScript, Vite, Tailwind CSS, Lucide and Framer Motion for modular UI work. Keep the existing launcher usable and document build steps. Consider Electron, PyInstaller and Electron Builder for desktop packaging.
+- For a persistent index, evaluate FastAPI, SQLite, SQLAlchemy, Alembic and FTS5. Model sources, files, categories, rules, media details, playlists and ordered items, favourites, progress, history, courses, lessons, bookmarks, tags, caches, scan runs and settings. Use transactions and appropriate indexes.
+- Design for hundreds of thousands of files. Move toward paged queries, virtual lists, lazy previews, bounded background workers, incremental scans and a size-limited thumbnail cache. Avoid loading all media or the entire index into the renderer.
+- Deduplicate overlapping roots, avoid recursion loops, handle permissions and disconnected drives, and preserve progress during interrupted scans. Consider Watchdog for change monitoring.
+- Preserve HTTP byte ranges for seeking. Evaluate FFmpeg/FFprobe, Pillow, Mutagen, PDF.js and local Office readers as needed. Distinguish text extraction from full rendering. Offer clear fallbacks for unsupported codecs or protected documents.
+- Use typed interfaces, reusable components, centralized errors and privacy-conscious logs. Keep dependencies and migrations documented.
+Roadmap after v0.3
+- v0.4 — Persistent SQLite index, incremental scans, source exclusions, pause/resume, reconnect handling and thumbnail caching.
+- v0.5 — Movie metadata, watch history, resume, subtitles, speed, fullscreen, next/previous, picture-in-picture and local codec fallbacks.
+- v0.6 — Embedded artwork, albums, artists, searchable metadata, playlist ordering, persistent queue, shuffle, repeat and favourites.
+- v0.7 — Photo timeline, EXIF, zoom, slideshows and albums. Improve PDF navigation, Office previews, full-text search and trusted local opening.
+- v0.8 — Group learning videos by folder and naturally sort numbered lessons. Add completion tracking, bookmarks, timestamped notes, next lesson and bulk classification. Support AI, machine learning, programming, cloud, game development, quantum computing, finance and NSE/BSE topics.
+- v0.9 — Profile large libraries, test recovery and accessibility, address performance regressions and stabilize upgrades.
+- v1.0 — Package and verify a standalone Windows application with offline assets and an upgrade path.
+Keep future duplicate detection, storage analysis, OCR, semantic search, local subtitles, optional face grouping with consent, backup and restore modular.
+Verification and handoff
+- Run the existing smoke test and add focused regression tests for changed behavior. Use disposable fixtures only. Never scan a real personal drive for automated tests.
+- Check fresh startup, adding and removing a source, overlapping folders, cancellation, rescanning, offline sources and restart persistence. Confirm originals remain unchanged.
+- Test all four sections, search, filters, sorting, automatic and manual categories, playlist persistence, audio continuity, video seeking, picture controls and document fallbacks.
+- For UI changes, use a real browser where available. Check desktop and narrow layouts, keyboard interaction and console errors. Use synthetic test data for screenshots. A JavaScript syntax check or mocked DOM alone cannot verify visual behavior.
+- Run applicable builds, type checks and tests defined by the checkout. Use pytest, Vitest and Playwright where configured. Verify the Windows launcher on Windows when possible.
+- Report what changed, how to run it, tests actually executed, remaining limitations and any unverified platforms. Keep the README and changelog accurate.

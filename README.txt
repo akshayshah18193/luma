@@ -1,0 +1,146 @@
+Luma Desktop 0.7  |  Windows x64
+
+Extract the whole Windows ZIP and double-click Luma.exe. Keep _internal
+beside it. In the development folder, double-click Start.bat. Close any
+old browser edition first. Only one desktop instance runs per profile.
+No browser, server, Python installation or internet connection is needed
+for the packaged app. Close its window to exit.
+
+Choose Add folder on Home or use Folders to enter a path. Start with a
+small trusted local folder. Folders are scanned recursively on startup
+and rescan. The last saved index appears immediately while the scan
+runs. Cancel keeps the previous index. Removing a folder leaves the
+originals in place. Files on an unplugged drive stay in the index and
+reappear when it is reconnected. Manage folders shows each folder's
+item count and the results of the last scan.
+Folders on internal drives are marked Live: new, changed, renamed and
+deleted files appear within a few seconds without a rescan. Luma only
+listens for change notices and never opens files to do this. USB,
+external and network drives are not watched, so they can still be
+safely removed; press F5 to pick up their changes. Pause holds a running
+scan and Resume continues it where it stopped. Leave out a folder in
+Manage folders, or with Leave this folder out on a card, to keep a
+subfolder such as backups out of Luma; Include again brings it back.
+Left-out folders are listed in library.json and their files are untouched.
+Cloud placeholders may trigger downloads by Windows. Use locally stored
+files for fully offline browsing. Large scans can take time and memory.
+
+Press F1 or ? to list keyboard shortcuts. Right-click a card, or press
+the Menu key, to open it, show it in File Explorer or copy its path.
+Show in File Explorer only selects the file and never opens it.
+Click a block in the 3D city to open its file. Press F or double-click
+a video for fullscreen. Luma remembers the section, sort, window size,
+volume and EQ settings in ui.ini beside library.json.
+
+Home shows rows built from your own files and activity: Continue
+watching, Recently added, Favorites, On this day, Recently played,
+Keep learning, Movies and Jump back in. Empty rows are hidden. See all
+opens the full grid for a row; Browse all files shows everything.
+Videos resume where you stopped, with Start over. When a video ends,
+the next one from the same row or grid starts after a countdown that
+you can cancel. [ and ] change speed. Audio track and subtitle choices
+appear when a file has them. Press L or use a heart to add a favorite.
+In the music bar, S shuffles, R cycles repeat and Q shows Up next.
+Watch progress, play history and favorites are kept in activity.db
+beside library.json. Deleting it resets them and touches no files.
+
+Pictures sorted Newest or Oldest appear as a timeline grouped by month.
+Click a year on the right to jump to it. Dates come from the camera's
+EXIF date, then dates in file names, then the file's modified date. In
+the picture viewer, P starts a slideshow, R rotates the view without
+changing the file, I shows details and the filmstrip jumps to nearby
+photos. Music can be browsed by Songs, Albums or Artists using the tags
+inside the files. Embedded covers are saved once per album in covers.
+Videos continue with the next episode in the same folder. Subtitle
+files beside a video, such as Movie.srt or Movie.en.vtt, are listed in
+the subtitles menu. Photo dates and song tags are read in the
+background and cached in meta.db; neither file is needed to keep data.
+
+Typing on Home searches all four sections by path, title, artist and album. Press / to search. Use the
+format and sort controls or collection chips to narrow the results.
+Dates indicate modification time. Recently added sorts by the date
+Luma first indexed each file. Change a video or picture category
+in the viewer and choose Automatic to reset it. Use left and right
+arrows for pictures. Scroll, double-click or press + and - to zoom a
+picture, drag to pan and press 0 to fit. Cards move to their new places when you sort,
+filter or search. On Home, the 3D city shows one block per visible
+file, colored by section and sized by file size. Hover a card to light
+up its block. Use the Motion switch in the expanded sidebar to disable
+animations and effects. Without GPU rendering, Home shows 2D art.
+
+Choose All folders to filter by a file's immediate parent directory.
+Folder + name sorts by the full directory path, then natural filename.
+Category groups items by their labels. Name sorts compare digit runs as
+numbers, so Lesson 2 precedes Lesson 10. These are virtual views only.
+The nearest recognized folder guides video classification, then the
+filename. Manual labels take priority. Unclear videos stay in Unsorted.
+
+Open a track to play it or edit playlists. Play all and Shuffle use the
+filtered results. Audio continues across sections and pauses for video.
+The music player uses embedded cover art when Qt exposes it, then local
+cover.jpg, cover.jpeg, folder.jpg, front.jpg, cover.png or folder.png in
+the same directory, then a colored record design. Open EQ in the bottom
+player for five adjustable bands, a live meter and Flat, Bass and Voice
+presets. EQ controls apply to music only. Keep gain modest
+to avoid clipping. EQ requires a compatible 48 kHz stereo float output.
+Standard playback is used where that output is unavailable.
+Settings remain in %LOCALAPPDATA%\LumaLocal\library.json. Source paths,
+playlists and manual labels carry over from v0.2. Moving files can break
+links. The file index is saved in index.db in the same folder. It holds
+only data that a rescan can rebuild. A damaged index is renamed to
+index.db.damaged-<time> and rebuilt. The playback queue resets on exit.
+
+Limitations
+Some codecs, protected PDFs and older Office formats cannot be previewed.
+PDF pages are rendered locally without active links. Office files have
+limited text previews without formatting, macros or formula evaluation.
+Use Copy path for a trusted external application. Subtitles can be
+embedded or .srt/.vtt files beside the video; ASS/SSA styling is not
+supported. Photo dates are read from JPEG and TIFF EXIF; HEIC, PNG and
+RAW files use name or file dates. Song tags cover MP3, FLAC, M4A, AAC
+and Ogg/Opus; WAV and WMA use names and folders. Artist pages show
+initials, not photos. Thumbnails are stored in %LOCALAPPDATA%\LumaLocal\thumbs,
+up to 256 MB. Use Clear thumbnails in Manage folders to remove them.
+Videos and pictures that Qt cannot decode keep icon cards.
+Every rescan still reads all folder listings. A paused scan does not
+survive closing Luma; the next launch scans again. If Windows reports
+too many changes at once, Luma runs a full rescan instead. Thumbnails
+for the newest 240 pictures and 60 videos are made in the background
+when Luma is idle (no scan, tag reading or open viewer).
+This is an unsigned portable build.
+
+Source build from the project folder (Windows x64, Python 3.12)
+  py -3.12 -m venv .venv
+  .venv\Scripts\python.exe -m pip install -r requirements.txt
+  .venv\Scripts\python.exe desktop.py
+  Build.bat
+The included x64 luma_eq.dll is built from equalizer.c. Run CompileEQ.bat
+from an x64 MSVC developer prompt to rebuild it. Build.bat uses desktop.spec.
+Building requires downloaded dependencies. Output is release\Luma.
+desktop.spec leaves out Qt modules Luma never loads. Build.bat then runs
+Luma.exe --selftest on a throwaway profile and fails if any screen, the
+3D view, an image format or the media backend is missing.
+Start.bat prefers this build. Run desktop.py directly to test source edits.
+The desktop frontend uses Qt Quick Material with PySide6 and Qt Multimedia.
+The old index.html and HTTP handler are retained for reference and the
+legacy test only. Neither launcher starts an HTTP listener.
+
+Developer verification with disposable fixtures
+  py -3.12 check.py
+  .venv\Scripts\python.exe inspect_ui.py
+  .venv\Scripts\python.exe test_upgrade.py
+  py -3.12 bench_scan.py
+  .venv\Scripts\python.exe bench_query.py
+The first test exercises the legacy loopback API. The second renders the
+desktop interface offscreen and exercises the scanner, media and PDF.
+The third also covers index persistence, incremental rescans, offline
+drives, damaged index recovery, exclusions, scan pause, live folder
+watching (it writes into a temporary folder and waits for the notices)
+and idle thumbnails.
+Install ffmpeg on PATH to include the synthetic video seek test.
+
+The EQ tests use generated PCM. The UI test requires a 48 kHz stereo
+output. The benchmark reports the median of five warm directory scans
+excluding fixture creation, classification views and rendering.
+Rescans enumerate file metadata again to catch edits. Windows reparse
+points, including some cloud placeholders, are skipped.

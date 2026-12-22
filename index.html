@@ -1,0 +1,202 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Luma • Local library</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0e1016;color:#f5f6fa;font:15px system-ui;--mint:#92f6cc}main{max-width:1540px;margin:auto;padding:26px 5% 130px}header,nav,.bar,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{margin-bottom:30px}b{font-size:25px;letter-spacing:-1px}i{color:var(--mint)}button,select,input{background:#20232e;color:inherit;border:1px solid #ffffff10;padding:11px 16px;border-radius:12px;font:inherit;max-width:100%}button,select{cursor:pointer}button:hover{border-color:var(--mint)}.on,.primary{background:var(--mint);color:#11241f;font-weight:650}.push{margin-left:auto}section{position:relative;overflow:hidden;border-radius:24px;padding:34px;background:linear-gradient(115deg,#173a39,#1d273e 65%,#433e72);isolation:isolate}section:after{content:'';position:absolute;right:6%;top:20%;width:255px;height:255px;border-radius:50%;background:linear-gradient(135deg,#b2ffe1,#648cca 45%,#292747 72%);box-shadow:0 0 80px #80afff66;z-index:-1}h1{font-size:clamp(28px,4vw,54px);letter-spacing:-2px;margin:8px 0}small,p,#info{color:#b2bbce}section small{color:var(--mint);letter-spacing:3px}nav{margin:24px 0;gap:6px}nav button{border-radius:30px;padding:9px 14px}h2{letter-spacing:-1px}#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(195px,1fr));gap:22px 16px;margin:14px 0}.tile{background:none;padding:0;border:0;text-align:left;min-width:0}.tile:hover .art{transform:translateY(-4px);outline:2px solid var(--mint)}.art{transition:.2s;display:grid;place-items:center;aspect-ratio:1.56;border-radius:15px;overflow:hidden;background:linear-gradient(130deg,hsl(var(--h) 50% 37%),#202333);font-size:24px;font-weight:700;position:relative}.art>*{position:absolute;width:100%;height:100%;object-fit:cover}.tile strong,footer span{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;margin:10px 0 4px}dialog{color:inherit;background:#171a24;border:1px solid #343948;border-radius:20px;width:min(1100px,96vw);padding:22px;overflow-wrap:anywhere}dialog::backdrop{background:#050810e8}#view img,#view video,iframe{width:100%;height:65vh;object-fit:contain;border:0;background:#090a10}pre{white-space:pre-wrap;max-height:60vh;overflow:auto;font:16px/1.6 monospace}footer{position:fixed;bottom:0;width:100%;background:#242937;padding:12px 5%;z-index:3}footer span{max-width:36vw}audio{flex:1;min-width:200px}[hidden]{display:none!important}#sources p{overflow-wrap:anywhere}#info{margin:12px 0}@media(max-width:700px){section:after{opacity:.26}#grid{grid-template-columns:1fr 1fr}main{padding-bottom:190px}}
+</style>
+<style>
+body{--mint:#a5ff79;background:#090b10;color:#f6f8ff;font:14px "Segoe UI",system-ui,sans-serif}
+main{max-width:1700px;padding:0 4% 150px}
+header{padding:20px 0;margin:0;gap:16px}
+header b{font-size:29px;letter-spacing:-1.8px;display:flex;align-items:center;gap:9px;margin-right:10px}
+header b:before{content:"";width:29px;height:29px;background:var(--mint);clip-path:polygon(0 100%,35% 0,64% 0,43% 65%,100% 65%,89% 100%)}
+nav{margin:0;gap:1px}
+button,select,input{font-size:14px;background:#181b23;border:1px solid #ffffff12;border-radius:10px;padding:10px 14px;transition:.18s}
+nav button{background:transparent;color:#b5b8c6;font-weight:600;border:0;padding:12px}
+nav .on{background:#a5ff7914;color:var(--mint)}
+nav button:hover{color:white}
+input:focus,button:focus-visible,select:focus-visible{outline:2px solid var(--mint)}
+#q{border-radius:30px;width:clamp(155px,18vw,350px);padding-left:20px}
+section{background:linear-gradient(105deg,#111922,#14203d 55%,#0c151e);padding:clamp(24px,4vw,62px);border:1px solid #ffffff14}
+section:after{display:none}
+section svg{position:absolute;right:0;top:0;height:100%;width:67%;z-index:-2}
+section:before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,#111922 12%,#111922df 34%,transparent 73%);z-index:-1}
+h1{font-size:clamp(34px,5vw,77px);font-weight:700;line-height:1.05;letter-spacing:-.055em;margin:17px 0;max-width:65%;overflow-wrap:anywhere}
+#stats{margin-bottom:24px;font-size:15px;color:#d1d9e3}
+section button{margin-right:10px;border-radius:24px;padding:12px 23px}
+#sub{display:flex;gap:8px;flex-wrap:wrap;margin:24px 0 6px}
+#sub button{border-radius:30px}
+#sub .on{background:white;color:#111}
+#sources{background:#12151e;padding:8px 20px;border-radius:16px;margin:14px 0}
+#info:empty{display:none}
+#grid{grid-template-columns:repeat(auto-fill,minmax(min(250px,100%),1fr));gap:26px 18px}
+#grid.square{grid-template-columns:repeat(auto-fill,minmax(min(185px,100%),1fr))}
+.square .art{aspect-ratio:1}
+.art{aspect-ratio:16/9;background:radial-gradient(ellipse at 100% 110%,hsl(var(--h) 77% 53%),transparent 64%),linear-gradient(135deg,#1b2034,hsl(var(--h) 46% 24%));letter-spacing:1px}
+.art:after{content:"";position:absolute;inset:0;background:linear-gradient(transparent 64%,#0003);pointer-events:none}
+.art video{pointer-events:none}
+.tile strong{font-size:15px}
+.tile small{font-size:13px}
+#actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px}
+footer{background:#161b24f5;border-top:1px solid #ffffff20;backdrop-filter:blur(20px)}
+@media(max-width:1020px){nav{order:5;width:100%}nav button{flex:1}header{gap:8px}#q{flex:1}}
+@media(max-width:650px){header b{font-size:22px}header b:before{width:22px;height:22px}nav button{padding:10px 4px;font-size:13px}#q{order:4;flex-basis:100%}header b{margin-right:auto}#grid,#grid.square{grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 10px}h1{max-width:95%}section svg{opacity:.55;width:100%}section button{padding:10px 14px}h2{width:100%;margin-bottom:3px}#ext{margin-left:0}select{max-width:50%;padding:9px}main{padding-bottom:200px}}
+</style>
+<main><header><b>Luma</b><nav id=tabs></nav><input class=push id=q type=search aria-label="Search this section"><button onclick="act('scan')" title="Rescan folders">↻ Rescan</button><button class=primary onclick="sources.hidden=!sources.hidden">＋ Sources</button></header>
+<section>
+<svg viewBox="0 0 900 360" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+<defs>
+<radialGradient id=sky><stop stop-color="#3a6f89"/><stop offset="1" stop-color="#0b1526"/></radialGradient>
+<radialGradient id=orb cx=".27" cy=".1" r=".86"><stop stop-color="#edffbd"/><stop offset=".22" stop-color="#92ffbf"/><stop offset=".49" stop-color="#3ea8b5"/><stop offset=".73" stop-color="#273c80"/><stop offset="1" stop-color="#11132b"/></radialGradient>
+<linearGradient id=wave><stop stop-color="#6582ff"/><stop offset=".7" stop-color="#c1ffbd"/><stop offset="1" stop-color="#76afff"/></linearGradient>
+</defs>
+<rect width="900" height="360" fill="url(#sky)"/>
+<g id=stars></g><g transform="translate(571 183) rotate(-21)" stroke="url(#wave)" fill="none">
+<ellipse rx="389" ry="103" opacity=".4"/><ellipse rx="328" ry="77" opacity=".7"/>
+<circle r="132" fill="url(#orb)" stroke="#c0ffec" stroke-width=".6"/>
+<g id=rings></g><circle cx="328" r="6" fill="white"/><circle cx="-253" cy="49" r="10" fill="url(#orb)"/></g></svg>
+<small id=eyebrow>LOCAL LIBRARY</small><h1 id=hero>Your library</h1><p id=stats>Choose a folder or drive to get started.</p><button class=primary id=featured onclick="pick()">Browse folders</button><button id=shuffle hidden onclick="surprise()">Shuffle</button></section>
+<div id=sources hidden><p>Include subfolders • Originals stay in place</p><input id=path placeholder="D:&#92;Media" style="width:60%"><button onclick="act('add',path.value)">Add & scan</button><div id=roots></div></div>
+<div id=info></div><button hidden id=cancel onclick="act('stop')">Cancel scan</button>
+<div id=sub></div><div class=bar><h2 id=heading></h2><select class=push id=ext></select><select id=sort><option>Newest first</option><option>Oldest first</option><option>Name A–Z</option><option>Largest first</option><option>Extension</option></select></div>
+<div id=music hidden><select id=lists></select> <button onclick="createList()">＋ Playlist</button> <button class=primary onclick="playAll()">▶ Play visible results</button></div>
+<div id=grid></div><button id=more onclick="limit+=48;draw()">Show more</button></main>
+<dialog id=modal><div class=bar><button onclick="step(-1)">←</button><button onclick="step(1)">→</button><button onclick="copyPath()">Copy path</button><button class=push onclick="modal.close()">Close ×</button></div><p id=locationText></p><div id=view></div><div id=actions></div></dialog>
+<footer hidden id=dock><span id=track></span><button onclick="advance(-1)">|◀</button><audio id=player controls></audio><button onclick="advance(1)">▶|</button><button onclick="player.pause();dock.hidden=true">×</button></footer>
+<script>
+let all=[],data={},category='Videos',results=[],limit=48,current,queue=[],pos=0
+const cats=['Videos','Music','Documents','Pictures']
+const sections={Videos:['Movies','Knowledge & Learning','Unsorted'],Pictures:['Photos','Screenshots'],Documents:['PDF','Word','Spreadsheets','Presentations','Text & other'],Music:[]}
+let sub=''
+function classify(f){
+ if(sections[f.cat].includes(data.labels?.[f.id]))return data.labels[f.id]
+ if(f.cat=='Videos'){
+ if(/learn|knowledge|tutorial|lecture|lesson|course|education|training|workshop|masterclass|webinar|how[ ._-]?to|programming|udemy|coursera|khan academy|documentary/i.test(f.path))return 'Knowledge & Learning'
+ if(/movies?|cinema|films?|blu[ ._-]?ray|brrip|imdb|dvdrip/i.test(f.path))return 'Movies'
+ return 'Unsorted'
+ }
+ if(f.cat=='Pictures')return f.original
+ if(f.cat=='Documents')return ({pdf:'PDF',docx:'Word',doc:'Word',odt:'Word',rtf:'Word',xlsx:'Spreadsheets',xls:'Spreadsheets',ods:'Spreadsheets',csv:'Spreadsheets',ppt:'Presentations',pptx:'Presentations',odp:'Presentations'})[f.x]||'Text & other'
+ return 'Music'
+}
+function svgPart(parent,tag,attrs){
+ let node=document.createElementNS('http://www.w3.org/2000/svg',tag)
+ for(let key in attrs)node.setAttribute(key,attrs[key])
+ document.getElementById(parent).append(node)
+}
+for(let i=1;i<145;i++)svgPart('stars','circle',{cx:i*373%901,cy:i*i*59%359,r:i%4*.3+.2,fill:'white',opacity:.2+i%6*.12})
+for(let i=0;i<34;i++)svgPart('rings','path',{d:'M -'+(310+i*3)+' 0 a '+(310+i*3)+' '+(49+i*1.5)+' 0 0 0 '+(620+i*6)+' 0',opacity:.27+i*.012,'stroke-width':.7})
+function filters(){
+ const row=document.getElementById('sub')
+ row.replaceChildren()
+ for(let n of ['',...sections[category]]){
+ let count=all.filter(f=>f.cat===category&&(!n||classify(f)===n)).length
+ el('button',row,(n||'All '+category.toLowerCase())+'  ·  '+count,()=>{sub=n;filters();reset()}).className=sub===n?'on':''
+ }
+}
+function surprise(){
+ if(category==='Music'){queue=results.slice();for(let i=queue.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[queue[i],queue[j]]=[queue[j],queue[i]]}play(0)}
+ else openFile(results[Math.floor(Math.random()*results.length)])
+}
+function banner(){
+ const f=results[0],has=!!data.roots.length
+ eyebrow.textContent=has?'LOCAL LIBRARY   /   '+category.toUpperCase():'WELCOME TO LUMA'
+ hero.textContent=has?(sub||category):'Your library, offline.'
+ stats.textContent=has?results.length.toLocaleString()+' files   •   '+bytes(results.reduce((v,item)=>v+item.size,0))+'   •   '+data.roots.length+' sources':'Add a drive or folder to explore your collection.'
+ featured.textContent=f?({Videos:'▶ Watch first',Music:'▶ Play all',Pictures:'View gallery',Documents:'Open first'})[category]:'Browse folders'
+ featured.onclick=()=>!f?pick():category==='Music'?playAll():openFile(f)
+ shuffle.hidden=results.length<2||category==='Documents'
+ shuffle.textContent=category==='Music'?'Shuffle':'Surprise me'
+ grid.className=['Music','Pictures'].includes(category)?'square':''
+}
+const el=(tag,parent,label,fn)=>{let x=document.createElement(tag);parent.append(x);if(label!=null)x.textContent=label;if(fn)x.onclick=fn;return x}
+const nameOf=f=>f.path.split(/[\\/]/).pop(), bytes=n=>{let i=Math.min(4,Math.floor(Math.log(n||1)/Math.log(1024)));return +(n/1024**i).toFixed(1)+' '+['B','KB','MB','GB','TB'][i]}
+async function post(a,v){let r=await fetch('action',{method:'POST',body:JSON.stringify([a,v])});let x=await r.json();if(!r.ok)throw Error(x);return x}
+async function pick(){sources.hidden=false;try{let x=await post('pick');if(x)await act('add',x)}catch{alert('Enter the folder path manually.')}}
+async function act(a,v){try{await post(a,v);path.value='';poll()}catch(e){alert(e.message)}}
+let timer
+async function poll(){
+ clearTimeout(timer)
+ let s=await (await fetch('status')).json()
+ info.textContent=(s.busy?'Scanning… '+s.count.toLocaleString()+' files':s.message)+(s.errors?' • '+s.errors+' access errors or offline sources':'')
+ cancel.hidden=!s.busy
+ if(s.busy){timer=setTimeout(poll,500);return}
+ data=await (await fetch('index')).json()
+ all=Object.entries(data.files).map(([id,[path,cat,x,size,date]])=>({id,path,cat:['Photos','Screenshots'].includes(cat)?'Pictures':cat,original:cat,x,size,date})).filter(f=>cats.includes(f.cat))
+ roots.replaceChildren()
+ for(let r of data.roots){let row=el('p',roots,r+' ');el('button',row,'Remove from library',()=>act('remove',r))}
+ if(!data.roots.length)sources.hidden=false
+ options();choose(category)
+}
+function options(){lists.replaceChildren(new Option('All music',''),...Object.keys(data.lists).map(n=>new Option(n,n)))}
+function choose(c){
+ category=c;sub='';q.value='';q.placeholder='Search '+c.toLowerCase();filters();tabs.replaceChildren()
+ for(let t of cats)el('button',tabs,t,()=>choose(t)).className=t==c?'on':''
+ music.hidden=c!='Music'
+ ext.replaceChildren(new Option('All extensions',''),...[...new Set(all.filter(f=>c=='All'||f.cat==c).map(f=>f.x||'—'))].sort().map(x=>new Option(x,x)))
+ reset()
+}
+function reset(){limit=48;draw()}
+function draw(){
+ let term=q.value.toLowerCase(),lst=category=='Music'&&lists.value?data.lists[lists.value]:null
+ results=all.filter(f=>category==f.cat&&(!sub||sub===classify(f))&&(!ext.value||ext.value==(f.x||'—'))&&f.path.toLowerCase().includes(term)&&(!lst||lst.includes(f.path)))
+ results.sort([(a,b)=>b.date-a.date,(a,b)=>a.date-b.date,(a,b)=>nameOf(a).localeCompare(nameOf(b)),(a,b)=>b.size-a.size,(a,b)=>a.x.localeCompare(b.x)][sort.selectedIndex])
+ heading.textContent=(category=='All'?'All files':category)+' · '+results.length.toLocaleString()
+ banner();grid.replaceChildren();more.hidden=results.length<=limit
+ if(!results.length)el('p',grid,lists.value&&category=='Music'?'Choose All music and open a track to add it.':'No matching files.')
+ for(let f of results.slice(0,limit)){
+ let card=el('button',grid,null,()=>openFile(f));card.title=f.path;card.className='tile'
+ let art=el('div',card,(f.cat=='Music'?'♫ ':f.cat=='Videos'?'▶ ':'')+(f.x||'file').slice(0,8).toUpperCase());art.className='art';art.style.setProperty('--h',parseInt(f.id.slice(0,4),16)%360)
+ if(['Pictures','Videos'].includes(f.cat)){
+ let m=el(f.cat=='Videos'?'video':'img',art);m.loading='lazy';m.muted=true;m.preload='metadata';m.onerror=()=>m.remove();m.src='media/'+f.id
+ }
+ el('strong',card,nameOf(f));el('small',card,classify(f)+' • '+bytes(f.size)+' • '+new Date(f.date*1000).toLocaleDateString())
+ }}
+function step(d){openFile(results[(results.indexOf(current)+d+results.length)%results.length])}
+function copyPath(){navigator.clipboard.writeText(current.path)}
+async function openFile(f){
+ current=f;view.replaceChildren();actions.replaceChildren();locationText.textContent=f.path
+ if(!modal.open)modal.showModal()
+ let url='media/'+f.id
+ if(['Videos','Pictures'].includes(f.cat)){
+ el('span',actions,'Category')
+ let sel=el('select',actions)
+ sel.add(new Option('Automatic',''))
+ for(let n of sections[f.cat])sel.add(new Option(n,n))
+ sel.value=data.labels[f.id]||''
+ el('small',actions,'Currently in '+classify(f))
+ sel.onchange=async()=>{
+ try{await post('label',[f.id,sel.value]);data.labels[f.id]=sel.value;modal.close();filters();reset()}catch(e){alert(e.message)}
+ }
+ }
+ if(f.cat=='Music'){
+ el('button',actions,'▶ Play',()=>{queue=[f];play(0);modal.close()})
+ el('button',actions,'＋ New playlist',()=>createList(f))
+ for(let [n,l] of Object.entries(data.lists)){
+ let has=l.includes(f.path)
+ el('button',actions,(has?'Remove from ':'Add to ')+n,async()=>{if(has)l.splice(l.indexOf(f.path),1);else l.push(f.path);await post('lists',data.lists);draw();modal.close()})
+ }
+ }else if(['Pictures','Videos'].includes(f.cat)||f.x=='pdf'){
+ let m=el(f.x=='pdf'?'iframe':f.cat=='Videos'?'video':'img',view);m.controls=true;if(f.cat==='Videos'){player.pause();m.autoplay=true};m.onerror=()=>view.textContent='Unsupported format or unavailable file. Copy the path to open locally.';m.src=url
+ }else if('docx xlsx pptx txt csv md log json'.split(' ').includes(f.x)){
+ el('small',view,'Text preview • Up to 200,000 characters and 300 rows per sheet')
+ let pre=el('pre',view,'Loading…');pre.textContent=await (await fetch('preview/'+f.id)).json()||'No readable text.'
+ }else view.textContent='No built-in preview. Copy the path and paste it into File Explorer.'
+}
+async function createList(f){
+ let n=prompt('Playlist name')?.trim();if(!n||n in data.lists)return
+ data.lists[n]=f?[f.path]:[];await post('lists',data.lists);options();draw();modal.close()
+}
+function playAll(){if(results.length){queue=results.slice();play(0)}}
+function play(i){pos=i;let f=queue[i];dock.hidden=false;track.textContent=nameOf(f);player.src='media/'+f.id;player.play().catch(e=>{if(e.name!='AbortError')track.textContent='Cannot play '+nameOf(f)})}
+function advance(d){play((pos+d+queue.length)%queue.length)}
+player.onended=()=>{if(pos+1<queue.length)advance(1)}
+modal.onclose=()=>view.replaceChildren()
+document.addEventListener('keydown',e=>{
+ if(modal.open&&current.cat==='Pictures'&&e.target.tagName!=='SELECT'){
+ if(e.key==='ArrowRight')step(1)
+ if(e.key==='ArrowLeft')step(-1)
+ }
+ if(!modal.open&&e.key==='/'&&e.target.tagName!=='INPUT'){e.preventDefault();q.focus()}
+})
+q.oninput=ext.onchange=sort.onchange=lists.onchange=reset
+poll()
+</script>

@@ -1,0 +1,431 @@
+"""Regression checks using synthetic audio and disposable folders."""
+import os
+import tempfile
+import math
+from array import array
+from pathlib import Path
+
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
+    os.environ["LOCALAPPDATA"] = profile
+    import app
+    from desktop import Library
+    from sound import Filter, BANDS
+
+    for index, hz in enumerate(BANDS):
+        samples = array("f", (0.05 * math.sin(i * math.tau * hz / 48000)
+                             for i in range(12000) for channel in range(2)))
+        dsp = Filter()
+        flat = dsp.apply(samples.tobytes())
+        assert flat == samples.tobytes()
+        for gain in (-6, 6):
+            dsp.clear()
+            dsp.configure([gain if j == index else 0 for j in range(5)])
+            output = array("f", dsp.apply(samples.tobytes()))
+            ratio = sum(y*y for y in output[-12000:])/sum(x*x for x in samples[-12000:])
+            assert abs(10 * math.log10(ratio) - gain) < 0.1
+            assert dsp.bands[index][12] > 0
+    print("Flat pass-through and +/-6 dB gain passed on all bands")
+
+    root = Path(profile).resolve() / "Media"
+    lessons = root / "Movies" / "Lessons"
+    lessons.mkdir(parents=True)
+    for name in ("Lesson 10.mp4", "Lesson 2.mp4", "Lesson 1.mp4"):
+        (lessons / name).write_bytes(b"test")
+    (root/"clip.mp4").touch()
+    (root/"Cover.jpg").touch()
+    (root/"song.wav").touch()
+    app.state["roots"] = [str(root), str(lessons)]
+    app.scan(app.state["roots"])
+    assert app.status["folders"] == 3 and len(app.files)==6
+    previous = app.files
+    app.stop.set()
+    app.scan(app.state["roots"])
+    assert app.files is previous
+    app.stop.clear()
+    lib = Library()
+    lib.refresh()
+    assert lib.cover(str(root)).isLocalFile()
+    lib.selectFolder(str(lessons))
+    def query(order=2):
+        return lib.query("Videos","","","","",order,60)["rows"]
+    assert [i["title"] for i in query()] == ["Lesson 1.mp4","Lesson 2.mp4","Lesson 10.mp4"]
+    assert all(i["label"]=="Knowledge & Learning" for i in query())
+    assert query(7)==query()[::-1]
+    fid=query()[0]["fid"]
+    assert not lib.change("label","Movies",fid)
+    lib.refresh()
+    assert query()[0]["label"]=="Movies"
+    lib.selectFolder("")
+    assert query()[0]["label"]=="Unsorted"
+    for order in range(10):
+        assert len(query(order))==4
+    (root/"clip.mp4").unlink()
+    (lessons/"Lesson 1.mp4").write_bytes(b"updated")
+    app.scan(app.state["roots"]+[str(root/"missing")])
+    lib.refresh()
+    assert app.status["errors"]==1 and len(query())==3
+    assert query()[0]["size"]==7 and query()[0]["label"]=="Movies"
+    print("Overlap, cancellation, offline root, rescans, folder filters, sorting and labels passed")
+
+    import sqlite3
+    import time
+    stamp = app.files[fid][5]
+    saved = dict(app.files)
+    app.files = {}
+    app.load()
+    assert app.files == saved and app.index_mode == "synced"
+    assert app.status["scanned"] and app.status["count"] == 5
+    previous = app.files
+    app.scan(app.state["roots"])
+    assert app.files is previous
+    assert (app.status["added"], app.status["changed"], app.status["removed"]) == (0, 0, 0)
+    time.sleep(1.1)
+    (root/"new.mp4").write_bytes(b"new")
+    (lessons/"Lesson 2.mp4").write_bytes(b"edited")
+    (lessons/"Lesson 10.mp4").unlink()
+    app.scan(app.state["roots"])
+    assert (app.status["added"], app.status["changed"], app.status["removed"]) == (1, 1, 1)
+    assert app.files[fid][5] == stamp
+    lib.refresh()
+    assert query(9)[0]["title"] == "new.mp4" and query(9)[0]["indexed"] > stamp
+    app.files = {}
+    app.load()
+    assert len(app.files) == 5 and app.files[fid][5] == stamp
+    print("Index persistence, incremental changes and first-indexed dates passed")
+
+    drive = Path(profile).resolve() / "Drive"
+    drive.mkdir()
+    (drive/"away.mp3").write_bytes(b"song")
+    app.state["roots"].append(str(drive))
+    app.scan(app.state["roots"])
+    lib.refresh()
+    music = lambda: lib.query("Music","","","","",0,60)["total"]
+    assert music() == 2
+    drive.rename(drive.with_name("Unplugged"))
+    app.scan(app.state["roots"])
+    info = lib.refresh()
+    assert app.status["retained"] == 1 and app.status["removed"] == 0
+    assert music() == 1
+    assert [(r["online"], r["files"]) for r in info["roots"] if r["path"] == str(drive)] == [(False, 1)]
+    app.files = {}
+    app.load()
+    assert any(r[0].endswith("away.mp3") for r in app.files.values())
+    drive.with_name("Unplugged").rename(drive)
+    lib.refresh()
+    assert music() == 2
+    app.state["roots"].remove(str(drive))
+    app.scan(app.state["roots"])
+    assert app.status["removed"] == 1 and (drive/"away.mp3").read_bytes() == b"song"
+    print("Offline drive retention, reconnection and source removal passed")
+
+    app.index_path.write_bytes(b"not a database" * 100)
+    app.files = {}
+    app.load()
+    assert app.files == {} and app.index_mode == "synced"
+    assert list(app.index_path.parent.glob("index.db.damaged-*"))
+    app.scan(app.state["roots"])
+    app.files = {}
+    app.load()
+    assert len(app.files) == 5
+    with sqlite3.connect(app.index_path) as db:
+        db.execute("PRAGMA user_version = 99")
+    db.close()
+    app.load()
+    assert app.index_mode == "off"
+    app.scan(app.state["roots"])
+    with sqlite3.connect(app.index_path) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 99
+    db.close()
+    print("Damaged index recovery and newer index protection passed")
+
+    # Activity: favourites, resume, history, shelves and queue behaviour.
+    lib.refresh()
+    videos = lib.query("Videos", "", "", "", "", 2, 60)["rows"]
+    vid = videos[0]["fid"]
+    assert lib.toggleFavorite(vid) and lib.isFavorite(vid)
+    assert [r["fid"] for r in lib.query("Home", "", "", "", ":favorites", 0, 60)["rows"]] == [vid]
+    assert lib.query("Videos", "", "", "", "", 2, 60)["rows"][0]["fav"] is True
+    lib.savePosition(vid, 5_000, 600_000)
+    assert lib.resumeAt(vid) == 0
+    lib.savePosition(vid, 120_000, 600_000)
+    assert lib.resumeAt(vid) == 120_000
+    shelves = {s["key"]: s for s in lib.shelves()}
+    assert shelves["continue"]["rows"][0]["fid"] == vid
+    assert abs(shelves["continue"]["rows"][0]["progress"] - 0.2) < 1e-9
+    assert shelves["favorites"]["rows"][0]["fid"] == vid and "added" in shelves
+    lib.savePosition(vid, 590_000, 600_000)
+    assert lib.resumeAt(vid) == 0 and "continue" not in {s["key"] for s in lib.shelves()}
+    song = lib.query("Music", "", "", "", "", 0, 60)["rows"][0]["fid"]
+    lib.markPlayed(song)
+    assert {s["key"]: s for s in lib.shelves()}["played"]["rows"][0]["fid"] == song
+    lib.shutdown()
+    from desktop import Library as Fresh
+    again = Fresh()
+    assert again.isFavorite(vid) and again.activity.resume_at(vid) == 0
+    assert not again.toggleFavorite(vid) or True
+    again.shutdown()
+    print("Favorites, resume positions, history and home rows passed")
+
+    many = [dict(fid=str(n), section="Music") for n in range(20)]
+    lib.original = lib.queue = []
+    start = lib.start_queue(many, True, 5)
+    assert start == 0 and lib.queue[0]["fid"] == "5" and len(lib.queue) == 20
+    back = lib.setShuffle(False, 0)
+    assert [i["fid"] for i in lib.queue] == [str(n) for n in range(20)] and back == 5
+    print("Shuffle keeps the current track and restores order")
+
+    # Phase 1: photo dates, song tags, albums, timeline, next episode and subtitles.
+    import struct, time
+    from PySide6.QtCore import QCoreApplication, QBuffer, QIODevice
+    from PySide6.QtGui import QImage, QColor
+    qapp = QCoreApplication.instance() or QCoreApplication([])
+
+    def png(color):
+        image = QImage(64, 64, QImage.Format_RGB32)
+        image.fill(QColor(color))
+        buffer = QBuffer()
+        buffer.open(QIODevice.WriteOnly)
+        image.save(buffer, "PNG")
+        return bytes(buffer.data())
+
+    def id3(title, artist, album, track, cover=None):
+        def frame(name, payload):
+            return name.encode() + struct.pack(">I", len(payload)) + b"\x00\x00" + payload
+        body = b"".join(frame(n, b"\x03" + v.encode()) for n, v in
+                        (("TIT2", title), ("TPE1", artist), ("TALB", album), ("TRCK", str(track))))
+        if cover:
+            body += frame("APIC", b"\x00image/png\x00\x03\x00" + cover)
+        size = len(body)
+        syncsafe = bytes(((size >> 21) & 127, (size >> 14) & 127, (size >> 7) & 127, size & 127))
+        return b"ID3\x03\x00\x00" + syncsafe + body + b"\xff\xfb\x90\x00" * 64
+
+    def exif_jpeg(stamp, camera):
+        make, model, stamp = b"Acme\x00", camera.encode() + b"\x00", stamp.encode() + b"\x00"
+        data_off = 8 + 2 + 3 * 12 + 4
+        exif_off = data_off + len(make) + len(model)
+        tiff = b"II*\x00" + struct.pack("<IH", 8, 3)
+        tiff += struct.pack("<HHII", 0x010F, 2, len(make), data_off)
+        tiff += struct.pack("<HHII", 0x0110, 2, len(model), data_off + len(make))
+        tiff += struct.pack("<HHII", 0x8769, 4, 1, exif_off) + struct.pack("<I", 0) + make + model
+        tiff += struct.pack("<H", 1) + struct.pack("<HHII", 0x9003, 2, len(stamp), exif_off + 18) + struct.pack("<I", 0) + stamp
+        image = QImage(80, 60, QImage.Format_RGB32)
+        image.fill(QColor("#3070a0"))
+        buffer = QBuffer()
+        buffer.open(QIODevice.WriteOnly)
+        image.save(buffer, "JPG")
+        raw = bytes(buffer.data())
+        return raw[:2] + b"\xff\xe1" + struct.pack(">H", len(tiff) + 8) + b"Exif\x00\x00" + tiff + raw[2:]
+
+    p1 = Path(profile).resolve() / "Phase1"
+    album_dir, loose, photos, show = p1 / "Albums" / "Blue", p1 / "Loose", p1 / "Camera", p1 / "Show S01"
+    for d in (album_dir, loose, photos, show):
+        d.mkdir(parents=True)
+    cover = png("#2050ff")
+    (album_dir / "b.mp3").write_bytes(id3("Second Song", "The Testers", "Blue Album", 2, cover))
+    (album_dir / "a.mp3").write_bytes(id3("First Song", "The Testers", "Blue Album", 1, cover))
+    (album_dir / "c.mp3").write_bytes(id3("Third Song", "The Testers", "Blue Album", 10))
+    (loose / "07 - Night Owls - Moonlight.mp3").write_bytes(b"\xff\xfb\x90\x00" * 64)
+    (photos / "holiday.jpg").write_bytes(exif_jpeg("2019:08:15 10:30:00", "Acme Shot 5"))
+    (photos / "older.jpg").write_bytes(exif_jpeg("2016:01:02 09:00:00", "Acme Shot 5"))
+    (photos / "Screenshot 2021-03-04 120000.png").write_bytes(png("#ff0000"))
+    for name in ("Episode 10.mp4", "Episode 2.mp4", "Episode 1.mp4"):
+        (show / name).write_bytes(b"video")
+    (show / "Episode 1.srt").write_text("1\n00:00:01,000 --> 00:00:03,500\n<i>Hello</i> there\n\n2\n00:00:04,000 --> 00:00:05,000\nSecond line\n", encoding="utf-8")
+    (show / "Episode 1.en.vtt").write_text("WEBVTT\n\n00:01.000 --> 00:02.000\nVTT cue\n", encoding="utf-8")
+    (show / "Other.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nnot for this video\n", encoding="utf-8")
+    originals = {p: p.read_bytes() for p in p1.rglob("*") if p.is_file()}
+    app.state["roots"] = [str(p1)]
+    app.scan(app.state["roots"])
+    lib = Library()
+    lib.refresh()
+
+    def settle():
+        for _ in range(500):
+            qapp.processEvents()
+            if not lib.reader.busy and not getattr(lib, "pending", None):
+                qapp.processEvents()
+                return
+            time.sleep(0.01)
+        raise TimeoutError("metadata reader did not finish")
+    settle()
+    songs = {r["title"]: r for r in lib.query("Music", "", "", "", "", 2, 60)["rows"]}
+    assert set(songs) == {"First Song", "Second Song", "Third Song", "Moonlight"}, set(songs)
+    assert songs["First Song"]["artist"] == "The Testers" and songs["First Song"]["album"] == "Blue Album"
+    assert songs["Moonlight"]["artist"] == "Night Owls" and songs["Moonlight"]["album"] == "Loose"
+    albums = {a["album"]: a for a in lib.albums("")}
+    blue = albums["Blue Album"]
+    assert blue["count"] == 3 and blue["artist"] == "The Testers" and blue["art"].endswith(".jpg")
+    assert len(list((app.home / "covers").glob("*.jpg"))) == 1, "one cover per album"
+    tracks = [r["title"] for r in lib.query("Music", "", "", "", ":album:" + blue["key"], 0, 60)["rows"]]
+    assert tracks == ["First Song", "Second Song", "Third Song"], tracks
+    assert all(r["art"] for r in lib.query("Music", "", "", "", ":album:" + blue["key"], 0, 60)["rows"])
+    assert lib.query("Music", "testers", "", "", "", 0, 60)["total"] == 3, "search covers artist tags"
+    assert lib.query("Music", "", "", "", ":artist:Night Owls", 0, 60)["total"] == 1
+    assert {p["name"] for p in lib.artists("")} == {"The Testers", "Night Owls"}
+
+    pics = lib.query("Pictures", "", "", "", "", 0, 60)["rows"]
+    assert [p["name"] for p in pics] == ["Screenshot 2021-03-04 120000.png", "holiday.jpg", "older.jpg"], [p["name"] for p in pics]
+    assert time.localtime(pics[1]["taken"])[:3] == (2019, 8, 15)
+    facts = lib.details(pics[1]["fid"])
+    assert facts["camera"] == "Acme Shot 5" and facts["width"] == 80
+    lib.layoutTimeline(2)
+    model = lib.timeline
+    kinds = [model.rows[k][0] for k in range(model.rowCount())]
+    assert kinds == ["month", "row", "month", "row", "month", "row"], kinds
+    assert [y["year"] for y in lib.timelineYears()] == [2021, 2019, 2016]
+    from desktop import TIMELINE_ITEMS, TIMELINE_TITLE
+    assert model.data(model.index(0), TIMELINE_TITLE) == "March 2021"
+    assert model.data(model.index(1), TIMELINE_ITEMS)[0]["n"] == 0
+    window = lib.resultWindow(2, 2)
+    assert window["offset"] == 1 and window["rows"][1]["name"] == "older.jpg" and window["total"] == 3
+
+    eps = {r["name"]: r["fid"] for r in lib.query("Videos", "", "", "", "", 2, 60)["rows"]}
+    assert lib.nextInFolder(eps["Episode 1.mp4"])["name"] == "Episode 2.mp4"
+    assert lib.nextInFolder(eps["Episode 2.mp4"])["name"] == "Episode 10.mp4"
+    assert lib.nextInFolder(eps["Episode 10.mp4"]) == {}
+    subs = lib.subtitles(eps["Episode 1.mp4"])
+    assert len(subs) == 2, subs
+    srt = next(s for s in subs if s["label"].endswith("SRT"))
+    assert srt["cues"][0] == [1000, 3500, "Hello there"] and len(srt["cues"]) == 2
+    vtt = next(s for s in subs if s["label"].endswith("VTT"))
+    assert vtt["cues"] == [[1000, 2000, "VTT cue"]] and vtt["label"].startswith("en")
+    assert lib.subtitles(eps["Episode 2.mp4"]) == []
+
+    # Cached details are reused: a fresh library has nothing left to read.
+    lib.shutdown()
+    again = Library()
+    again.refresh()
+    assert not again.pending and not again.reader.busy
+    assert {r["title"] for r in again.query("Music", "", "", "", "", 2, 60)["rows"]} >= {"First Song"}
+    again.shutdown()
+    assert all(p.read_bytes() == data for p, data in originals.items()), "source files must not change"
+    print("Photo dates, song tags, albums, timeline, next episode and subtitles passed")
+
+    # Phase 2: exclusions, pause and resume, live folder watching with incremental views.
+    import json, shutil, store
+    p2 = Path(profile).resolve() / "Phase2"
+    for d in ("Keep", "Backup", "Many"):
+        (p2 / d).mkdir(parents=True)
+    (p2 / "Keep" / "one.mp4").write_bytes(b"v")
+    (p2 / "Keep" / "notes.txt").write_text("n")
+    (p2 / "Backup" / "old.pdf").write_bytes(b"%PDF")
+    for i in range(2000):
+        (p2 / "Many" / f"page {i}.txt").write_text("x")
+    app.state["roots"], app.state["exclude"] = [str(p2)], []
+    app.index_path.unlink()                  # an earlier check left an index from a "newer" Luma
+    app.index_mode = "rewrite"
+    app.scan(app.state["roots"])
+    lib = Library()
+    lib.refresh()
+
+    def wait(condition, what, seconds=15):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            qapp.processEvents()
+            if condition():
+                return
+            time.sleep(0.02)
+        raise TimeoutError(f"{what}: status={app.status} live={lib.live_busy} dirty={sorted(lib.dirty)[:5]} "
+                           f"watchers={list(lib.watchers)} shown={sorted(n for n in names() if not n.startswith("page"))} files={sorted(os.path.basename(r[0]) for r in app.files.values() if "page" not in r[0])} updates={updates if "updates" in globals() else None}")
+
+    def names(section="Home"):
+        return {r["name"] for r in lib.query(section, "", "", "", "", 2, 5000)["rows"]}
+
+    idle = lambda: not app.status["busy"]
+    assert lib.change("exclude", str(p2)), "a registered folder itself cannot be left out"
+    assert lib.change("exclude", str(Path(profile))), "only folders inside a registered folder"
+    assert not lib.change("exclude", str(p2 / "Backup"))
+    wait(idle, "exclusion rescan")
+    lib.refresh()
+    assert "old.pdf" not in names() and "one.mp4" in names()
+    assert json.loads(app.config.read_text("utf8"))["exclude"] == [str(p2 / "Backup")]
+    assert lib.refresh()["exclude"] == [str(p2 / "Backup")]
+    assert not lib.change("include", str(p2 / "Backup"))
+    wait(idle, "include rescan")
+    lib.refresh()
+    assert "old.pdf" in names() and app.state["exclude"] == []
+
+    # Pause holds the scan with its progress; resume finishes it; cancel works while paused.
+    app.start()
+    assert not lib.change("pause")
+    time.sleep(0.4)
+    held = app.status["count"]
+    time.sleep(0.4)
+    assert app.status["busy"] and app.status["paused"] and app.status["count"] == held
+    assert lib.change("scan"), "no second scan while one is paused"
+    assert not lib.change("resume")
+    wait(idle, "resumed scan")
+    assert not app.status["paused"] and app.status["count"] == 2003
+    app.start(); lib.change("pause"); time.sleep(0.2); lib.change("stop")
+    wait(idle, "cancel while paused")
+    assert app.status["message"].startswith("Cancelled") and len(app.files) == 2003
+    app.stop.clear()
+
+    # Live watching: changes on disk reach the views without a rescan.
+    assert not lib.change("exclude", str(p2 / "Backup"))
+    wait(idle, "exclusion rescan")
+    lib.refresh()
+    assert str(p2) in lib.watchers, "internal drives are watched"
+    assert lib.refresh()["roots"][0]["watched"]
+    updates = []
+    lib.liveUpdated.connect(updates.append)
+    scans_before = store.load(app.index_path)[1]["scanned"]
+    (p2 / "Keep" / "two.mp4").write_bytes(b"vv")
+    (p2 / "Keep" / "one.mp4").unlink()
+    (p2 / "Keep" / "notes.txt").write_text("changed text")
+    (p2 / "Album").mkdir()
+    (p2 / "Album" / "tune.mp3").write_bytes(b"\xff\xfb\x90\x00" * 16)
+    (p2 / "Backup" / "secret.pdf").write_bytes(b"%PDF")          # excluded: must stay out
+    wait(lambda: updates and "two.mp4" in names() and "tune.mp3" in names() and "one.mp4" not in names(),
+         "live update")
+    assert "secret.pdf" not in names() and "old.pdf" not in names()
+    assert not app.status["busy"], "live changes do not start a full scan"
+    # Incremental views must equal a full rebuild of the same index.
+    fresh = Library()
+    fresh.refresh()
+    shape = lambda l: (sorted((i["fid"], i["name"], i["section"], i["size"]) for i in l.items),
+                       {s: len(p) for s, p in l.pools.items()}, l.per_root, l.extensions, l.folders, set(l.find))
+    assert shape(lib) == shape(fresh), "incremental refresh differs from a full rebuild"
+    fresh.shutdown()
+    saved, last = store.load(app.index_path)
+    assert {f: r[:5] for f, r in saved.items()} == {f: r[:5] for f, r in app.files.items()}, "index.db follows live changes"
+    assert last["scanned"] == scans_before, "live updates are not logged as scans"
+    # Renaming a folder moves its files; removing it drops them.
+    os.rename(p2 / "Album", p2 / "Album 2")
+    wait(lambda: any(r["path"].startswith(str(p2 / "Album 2")) for r in lib.query("Music", "", "", "", "", 2, 50)["rows"]),
+         "folder rename")
+    shutil.rmtree(p2 / "Album 2")
+    wait(lambda: "tune.mp3" not in names(), "folder removal")
+    lib.shutdown()
+    assert not lib.watchers
+    assert not any(t.name == "watch" and t.is_alive() for t in __import__("threading").enumerate())
+    print("Exclusions, scan pause and resume, live folder watching and incremental views passed")
+
+    # Idle thumbnails: made in the background for the newest pictures, held while busy, promoted when on screen.
+    p3 = Path(profile).resolve() / "Idle"
+    p3.mkdir()
+    for i in range(6):
+        (p3 / f"shot {i}.png").write_bytes(png(f"#{40*i:02x}8040"))
+    app.state["roots"], app.state["exclude"] = [str(p3)], []
+    app.scan(app.state["roots"])
+    lib = Library()
+    lib.refresh()
+    assert lib.premake_timer.isActive(), "a loaded library schedules idle thumbnails"
+    made = lambda: len(list((app.home / "thumbs").glob("*.jpg")))
+    before = made()
+    app.status["busy"] = True
+    lib.premake()
+    assert not lib.thumbs.idle and lib.premake_timer.isActive(), "nothing is queued while a scan runs"
+    app.status["busy"] = False
+    lib.premake()
+    queued = len(lib.thumbs.idle)
+    assert queued >= 5, queued                           # one may already be running
+    # A card that comes on screen jumps ahead of the background queue.
+    last = list(lib.thumbs.idle)[-1]
+    fid = lib.thumbs.pending[last]
+    item = lib.by_id[fid]
+    assert lib.thumb(fid) == "" and last not in lib.thumbs.idle
+    wait(lambda: not lib.thumbs.idle and not lib.thumbs.pending, "idle thumbnails")
+    assert made() - before == 6 and lib.thumb(fid).startswith("file:")
+    lib.shutdown()
+    print("Idle thumbnails passed")

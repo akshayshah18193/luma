@@ -1,0 +1,86 @@
+# 0.7 Live folders and a lighter app
+
+- Folders on internal drives update by themselves. New, changed, renamed and deleted files appear within about two seconds, with a short notice, and the grid keeps its scroll position. Luma reads only Windows change notices (ReadDirectoryChangesW) and never opens files for this. Manage folders marks these folders Live.
+- USB, external and network drives are not watched, because an open watch handle would block Safely Remove. External SSDs that report themselves as fixed disks are recognized by their bus type. Their changes still arrive with F5 or a rescan.
+- Live changes update only the affected cards instead of rebuilding the whole library. A burst of changes, such as a copy in progress, is applied at least every 6 seconds. If Windows drops notices, Luma runs a full rescan instead.
+- Leave out folders: in Manage folders choose Leave out a folder, or right-click a card and choose Leave this folder out. Left-out folders are skipped by scans and live updates, listed with Include again, and saved in library.json. Their files are never touched.
+- Scans can be paused and resumed from the scan line. Cancel works while paused.
+- Fixed a memory leak in the 2D Home art used without GPU rendering and for empty libraries: memory grew by about 15 MB a second while Home was open. The art is now drawn once and turned on the GPU, which also removes a constant CPU cost.
+- The window appears before the views are built from the saved index, about 0.7 s sooner on 100,000 files.
+- Thumbnails for the newest 240 pictures and 60 videos are made in the background when Luma is idle. A card that comes on screen jumps ahead of this work.
+- Main.qml is split into 27 files under ui/, which makes the screens easier to change safely.
+
+# 0.6 Photos, albums and episodes
+
+- Pictures sorted Newest or Oldest show a timeline grouped by month, with a year scrubber on the right. Photos are dated by when they were taken (EXIF DateTimeOriginal), then by dates in names such as IMG_20230512_101500.jpg or Screenshot 2023-05-12, then by the file date. On this day uses the same dates.
+- The timeline model builds rows only when they scroll into view, so large libraries stay smooth.
+- Music has Songs, Albums and Artists views built from ID3 (MP3), FLAC, MP4/M4A and Ogg/Opus tags. Untagged files named "Artist - Title" are split, and the album falls back to the folder name. Album pages list tracks in disc and track order with Play and Shuffle. Search also matches artist and album.
+- Embedded cover art is saved once per album to %LOCALAPPDATA%\LumaLocal\covers and shown on albums, songs, the player and Up next.
+- When a video ends, the next episode or lesson in the same folder plays first (Episode 2 before Episode 10), then the next video in the list.
+- Subtitle files beside a video (Movie.srt, Movie.en.srt or Movie.vtt) appear in the subtitles menu and the first one is shown automatically. Only text is read; formatting tags are removed.
+- Picture viewer: slideshow (P, fullscreen, 4 seconds per photo), rotate the view (R and Shift+R; the file is not changed), a details panel with date taken, camera, pixel size and folder (I), a filmstrip of nearby photos, and a fade between photos.
+- The viewer now steps through every result, not only the cards loaded in the grid.
+- Photo dates and song tags are read in the background from file headers only and cached in meta.db. A progress line shows while it runs. Deleting meta.db or covers only means they are read again.
+- Known cost: building views for 100,000 files takes about 0.7 s instead of 0.4 s because each file now carries more fields. This happens only when the index changes.
+
+# 0.5 One place for everything
+
+- Home is now a scrolling page of rows: Continue watching, Recently added, Favorites, On this day (or Recent photos), Recently played, Keep learning, Movies and Jump back in. Empty rows are hidden. A banner on top offers Resume, Shuffle music and Browse all files. Each row has See all and arrow paging; the mouse wheel scrolls the page and touchpad swipes scroll a row.
+- Videos remember where you stopped. Opening one again resumes there, with a Start over button. Progress bars show on cards. Videos count as watched near the end.
+- When a video ends, the next video from the same row or grid starts after an 8 second countdown, with Play now and Cancel. N skips ahead.
+- Video speed from 0.5x to 2x with [ and ], and a menu for audio tracks and subtitles when a file has them.
+- Favorites: the heart in the viewer, the music bar, the right-click menu or L. Favorites have their own row, a filter in every section and a playlist entry in Music.
+- Music bar: shuffle (S), repeat all or one (R), previous restarts the song after 4 seconds, and an Up next list (Q) where any track can be played.
+- Watch progress, play history and favorites live in %LOCALAPPDATA%\LumaLocal\activity.db. Source files are never touched.
+- Sorting, search and Home rows are served from cached sorted lists: about 0.1 ms per sort and 14 ms for Home rows on 100,000 files.
+- The release folder is about 45% smaller (132 MB and 565 files, from 241 MB and 2,983) by leaving out Qt parts Luma never loads. Build.bat now runs a packaged selftest (Luma.exe --selftest report.json) and fails the build if any screen, 3D view, image format or the media backend is missing.
+
+# 0.4.4 Thumbnails and zoom
+
+- Video cards show a frame from about 15% into each video. Picture cards load small cached thumbnails instead of decoding full images.
+- Thumbnails are made only for cards on screen, newest first. Videos are processed one at a time with a 10 second limit. Pictures use two background threads.
+- The cache lives in %LOCALAPPDATA%\LumaLocal\thumbs and is limited to 256 MB, removing the oldest thumbnails first. Edited files get new thumbnails. Files that cannot be read are skipped until they change. Manage folders shows cache usage and has Clear thumbnails.
+- Pictures can be zoomed with the mouse wheel, a double-click or + and -, panned by dragging, and reset with 0. Zooming loads a full-resolution layer for sharp detail.
+- Closing Luma stops pending thumbnail work cleanly.
+
+# 0.4.3 Everyday comforts
+
+- Luma remembers the current section, sort order, sidebar state, Motion switch, window size, volume, mute and EQ settings between launches in %LOCALAPPDATA%\LumaLocal\ui.ini.
+- Added volume and mute controls to the music player and video viewer.
+- Added keyboard shortcuts for search, browsing, opening, playback, volume, sections, fullscreen video and rescans. Press F1 or ? to list them.
+- Right-click a card, or press the Menu key, to open it, play it, show it in File Explorer or copy its path. The viewer also has Show in folder.
+- Cards show file sizes. The viewer shows size, modified date and path.
+- Videos can play fullscreen with F, a double-click or the fullscreen button. Click a video to pause it. Left and Right seek 10 seconds.
+- Hover a block in the 3D city to see its name. Click a block to open its file.
+- A notice reports new, changed and removed files when a scan finishes.
+
+# 0.4.2 Live organization
+
+- Sorting, filtering, searching and rescans now update the grid in place. Cards slide to their new positions, new files scale in and removed files fade out.
+- Added a 3D library city to Home, built with Qt Quick 3D. Each visible file is a block colored by section, with height based on file size. Blocks move to their new positions when the order changes, and hovering a card lights up its block.
+- Cards lift and glow on hover. Buttons fade between states and the sidebar collapses smoothly.
+- The Motion switch turns off all of these animations. The software renderer keeps the 2D wireframe art.
+
+# 0.4.1 Persistent index
+
+- Added a SQLite file index at %LOCALAPPDATA%\LumaLocal\index.db. The last library appears immediately at startup while a background rescan checks for changes.
+- Rescans compare against the saved index and write only new, changed and removed files in one transaction. Unchanged rescans keep the existing snapshot and skip rebuilding the views.
+- Each file keeps the date it was first indexed. Added a Recently added sort.
+- Files on unplugged drives and unreadable folders are kept in the index and hidden until the folder is reachable again. Removing a folder from Luma still drops its entries.
+- Manage folders shows the last scan time, new, changed and removed counts, and items per folder.
+- A damaged index is renamed to index.db.damaged-<time> and rebuilt. An index from a newer Luma is left untouched. library.json is unchanged, so settings, playlists and labels need no migration.
+
+# 0.4 Desktop
+
+- Replaced repeated path lookups with a single directory walk using Windows metadata. Reuse section lists and extension filters between scans.
+- Added natural name sorting, category and folder order, folder filtering and nearest-folder video classification.
+- Added a Now Playing panel, embedded and folder artwork, record designs, audio meters and a five-band music EQ.
+- Updated Start.bat to use release/Luma. The 0.3 build remains in dist/Luma.
+- The index remains in memory. SQLite persistence and incremental updates are still pending.
+
+# 0.3 Windows desktop preview
+
+- Added a portable Qt Quick Material interface with an animated 3D wireframe, global search, section filters and a collapsible sidebar.
+- Reused local settings and scanning. Added access checks for files under registered roots.
+- Added desktop media playback, playlist controls, a persistent player during navigation and local PDF page rendering.
+- Added Build.bat, a desktop smoke test and updated Windows startup instructions.

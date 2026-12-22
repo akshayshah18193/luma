@@ -1,0 +1,274 @@
+import os,tempfile
+profile=tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+os.environ.update(LOCALAPPDATA=profile.name,QT_QPA_PLATFORM="offscreen",QT_QUICK_BACKEND="software")
+from desktop import *
+from PySide6.QtCore import qInstallMessageHandler
+qInstallMessageHandler(lambda t,c,m: print(m))
+gui=QGuiApplication([])
+from PySide6.QtGui import QFontDatabase,QImage,QPainter,QColor,QPen
+for font in ["segoeui","segoeuib","seguisb","segmdl2","seguisym"]:
+    QFontDatabase.addApplicationFont("C:/Windows/Fonts/"+font+".ttf")
+import wave,time,shutil,subprocess
+root=Path(profile.name).resolve()/"Library"
+root.mkdir()
+nested=root/"Lessons"
+nested.mkdir()
+movie=nested/"Course 01.mp4"
+if shutil.which("ffmpeg"):
+    subprocess.run(["ffmpeg","-loglevel","error","-f","lavfi","-i","testsrc=size=320x240:rate=24","-t","6","-c:v","mpeg4",str(movie)],check=True)
+else:
+    movie.write_bytes(b"test")
+original=movie.read_bytes()
+(root/"Project notes.txt").write_text("Test content")
+with wave.open(str(root/"Track 1.wav"),"wb") as wav:
+    wav.setparams((1,2,8000,0,"NONE","NONE"))
+    wav.writeframes(bytes(64000))
+pic=QImage(400,300,QImage.Format_RGB32)
+pic.fill(QColor("#247c89"))
+pic.save(str(root/"Screenshot.png"))
+def wait_scan():
+    for _ in range(500):
+        if not app.status["busy"]: return
+        time.sleep(.01)
+    raise TimeoutError()
+lib=Library()
+for folder in (root,nested):
+    assert not lib.change("add",str(folder))
+    wait_scan()
+assert len(app.files)==4
+assert lib.refresh()["counts"]==dict(Videos=1,Music=1,Pictures=1,Documents=1)
+def first(section):
+    return lib.query(section,"","","","",0,60)["rows"][0]
+vid=first("Videos")
+assert vid["label"]=="Knowledge & Learning"
+assert not lib.change("label","Movies",vid["fid"])
+assert not lib.change("create","Mix",first("Music")["fid"])
+assert lib.preview(first("Documents")["fid"])=="Test content"
+assert not lib.change("scan")
+wait_scan()
+lib.refresh()
+assert first("Videos")["label"]=="Movies"
+assert lib.query("Music","Track","","wav","Mix",0,60)["total"]==1
+QQuickStyle.setStyle("Material")
+engine=QQmlApplicationEngine()
+lib.shutdown()
+lib=Library()
+lib.setup(engine)
+app.files={}
+app.load()
+app.status["busy"]=True
+engine.load(QUrl.fromLocalFile(str(BASE / "Main.qml")))
+w=engine.rootObjects()[0]
+lib.attach(w)
+from PySide6.QtTest import QTest
+QTest.qWait(400)
+assert w.property("result")["total"]==4, "Saved index should appear during the startup scan"
+app.status["busy"]=False
+QTest.qWait(400)
+w.setProperty("volume",0.5)
+assert abs(lib.eq.volume-0.25)<1e-6
+w.setProperty("silent",True)
+assert lib.eq.volume==0
+w.setProperty("silent",False)
+assert w.sizeText(1536)=="1.5 KB" and w.sizeText(5*1024**3)=="5.0 GB"
+assert lib.reveal("missing")
+assert w.findChild(QObject,"cardMenu") and w.findChild(QObject,"keysHelp")
+# Home shows rows, not the grid; favorites flow through rows, grid and filter.
+w.go(0)
+assert w.property("homeRows")
+shelf_view=w.findChild(QObject,"shelfView")
+assert shelf_view.property("visible")
+keys=[s["key"] for s in w.property("shelves")]
+assert "added" in keys and "favorites" not in keys, keys
+pic=first("Pictures")
+assert w.toggleFavorite(pic)
+keys=[s["key"] for s in w.property("shelves")]
+assert "favorites" in keys, keys
+w.goFiltered("Home",":favorites",0)
+assert not w.property("homeRows") and w.property("result")["total"]==1
+assert w.property("result")["rows"][0]["fav"]
+w.go(0)
+assert w.property("homeRows") and not w.property("homeAll")
+assert not w.toggleFavorite(pic)
+def grab(name):
+    QTest.qWait(850 if name=="pdf" else 350)
+    image=w.grabWindow()
+    assert not image.isNull()
+    if name=="pdf":
+        assert image.pixelColor(500,400).lightness()>230
+    if "--screenshots" in sys.argv:
+        assert image.save(name+".png")
+def wait_until(ready):
+    for _ in range(100):
+        if ready():
+            return
+        QTest.qWait(40)
+    raise TimeoutError("Media did not become ready")
+thumbs=app.home/"thumbs"
+expected=2 if shutil.which("ffmpeg") else 1
+wait_until(lambda: len(list(thumbs.glob("*.jpg")))>=expected)
+assert lib.thumb(first("Pictures")["fid"]).endswith(".jpg")
+assert lib.thumbUsage()["count"]==expected
+assert (nested/"Course 01.mp4").read_bytes()==original
+grab("preview")
+viewer=w.findChild(QObject,"viewer")
+for page in [4,3,2]:
+    w.go(page)
+    w.openAt(0)
+    grab("section"+str(page))
+    if page==3:
+        assert w.property("timelineOn") and w.findChild(QObject,"timeline").property("count")>=2
+        assert w.findChild(QObject,"filmstrip") is not None
+        w.setProperty("showFacts",True)
+        QTest.qWait(150)
+        assert w.findChild(QObject,"factsPanel").property("visible")
+        w.setProperty("showFacts",False)
+        zoomer=w.findChild(QObject,"zoomer")
+        zoomer.rotate(90)
+        assert zoomer.property("turn")==90 and zoomer.property("sideways")
+        zoomer.rotate(-90)
+        zoomer.zoomAt(2.0,100.0,100.0)
+        assert abs(zoomer.property("zoom")-2.0)<1e-6 and zoomer.property("interactive")
+        zoomer.reset()
+        assert zoomer.property("zoom")==1
+    viewer.close()
+    QTest.qWait(350)
+lib.clearThumbs()
+assert lib.thumbUsage()["count"]==0
+w.playAt(lib.enqueue(False,0))
+wait_until(lambda: lib.eq.device and lib.eq.sink.processedUSecs()>0)
+audio=w.findChild(QObject,"audio")
+assert audio.property("duration")>0
+assert w.property("hasEQ") and lib.eq.device
+w.setGains([5,2,0,-1,0])
+assert lib.eq.filter.bands[0][0] > 1
+assert lib.eq.sink.processedUSecs()>0
+grab("music")
+w.go(2)
+w.setMusicView("albums")
+QTest.qWait(200)
+assert w.property("musicGroups") and len(w.property("groups"))==1
+w.openAlbum(w.property("groups")[0])
+QTest.qWait(200)
+assert w.property("musicDetail") and w.property("result")["total"]==1
+assert w.findChild(QObject,"musicHead").property("visible")
+w.setMusicView("artists")
+QTest.qWait(150)
+assert len(w.property("groups"))==1
+w.setMusicView("songs")
+queue=w.findChild(QObject,"queuePanel")
+queue.open()
+QTest.qWait(250)
+assert queue.property("opened") and queue.property("total")==lib.queueLength()
+assert lib.enqueueSection(False)==0 and lib.queueLength()==lib.refresh()["counts"]["Music"]
+queue.close()
+eq=w.findChild(QObject,"eq")
+eq.open()
+grab("equalizer")
+eq.close()
+QTest.qWait(250)
+w.go(1)
+assert w.property("songIndex")==0
+if shutil.which("ffmpeg"):
+    w.openAt(0)
+    QTest.qWait(700)
+    video=w.findChild(QObject,"video")
+    assert video.property("duration")>0 and not audio.property("playing")
+    video.setProperty("position",3000)
+    grab("video")
+    assert video.property("position")>=2800
+    viewer.close()
+    QTest.qWait(300)
+    # Reaching the end marks it watched and offers the next video in the row.
+    row=w.property("result")["rows"][0]
+    w.openIn([row,row],0,False)
+    QTest.qWait(700)
+    video.setProperty("position",video.property("duration")-150)
+    up=w.findChild(QObject,"upNext")
+    wait_until(lambda: up.property("running"))
+    w.playNextVideo()
+    QTest.qWait(300)
+    assert w.property("current")==1 and not up.property("running")
+    viewer.close()
+    QTest.qWait(300)
+    assert lib.resumeAt(row["fid"])==0
+w.closeAudio()
+if shutil.which("ffmpeg"):
+    subprocess.run(["ffmpeg","-loglevel","error","-i",str(root/"Track 1.wav"),"-i",str(root/"Screenshot.png"),"-map","0:a","-map","1:v","-c:v","png","-disposition:v","attached_pic",str(root/"Track 2.mp3")],check=True)
+    assert not lib.change("scan")
+    wait_scan()
+    w.reload()
+    w.go(2)
+    index=next(i for i,v in enumerate(lib.results) if v["ext"]=="mp3")
+    w.playAt(lib.enqueue(False,index))
+    wait_until(lambda: w.property("artwork"))
+    assert w.property("artwork")
+    grab("embedded")
+    w.closeAudio()
+from PySide6.QtGui import QPdfWriter
+writer=QPdfWriter(str(root/"Example.pdf"))
+p=QPainter(writer)
+p.drawText(200,1000,"Luma PDF sample")
+p.end()
+del writer
+assert not lib.change("scan")
+wait_scan()
+w.reload()
+w.go(4)
+idx=next(i for i,v in enumerate(lib.results) if v["ext"]=="pdf")
+w.openAt(idx)
+grab("pdf")
+assert w.findChild(QObject,"pdf").property("pageCount")==1
+viewer.close()
+QTest.qWait(300)
+w.resize(690,580)
+w.go(1)
+grab("narrow")
+w.findChild(QObject,"sources").open()
+QTest.qWait(300)
+assert w.findChild(QObject,"leaveOut").property("visible")
+# Leave a subfolder out, write into it (live watching must ignore it), then include it again.
+assert lib.change("exclude",str(nested)), "a registered folder cannot be left out"
+backups=root/"Old backups"
+backups.mkdir()
+assert not lib.change("exclude",str(backups))
+wait_scan()
+w.reload()
+QTest.qWait(200)
+assert w.findChild(QObject,"excludeList").property("visible")
+(backups/"archive notes.txt").write_text("old")
+QTest.qWait(3500)
+in_docs=lambda: any(r["name"]=="archive notes.txt" for r in lib.query("Documents","","","","",2,200)["rows"])
+assert not in_docs(), "files in a left-out folder stay out"
+grab("folders")
+assert not lib.change("include",str(backups))
+wait_scan()
+w.reload()
+QTest.qWait(200)
+assert not w.findChild(QObject,"excludeList").property("visible") and in_docs()
+# Pause and resume show in the scan line. (Pausing a real scan is covered by test_upgrade.py;
+# this tiny library scans faster than a click, so the paused state is presented directly.)
+app.status.update(busy=True,paused=True)
+w.setProperty("scan",lib.status())
+QTest.qWait(400)
+assert w.findChild(QObject,"pauseScan").property("text")=="Resume", w.findChild(QObject,"pauseScan").property("text")
+assert w.findChild(QObject,"scanLine").property("text").startswith("Paused")
+app.status.update(busy=False,paused=False)
+QTest.qWait(400)
+assert not lib.change("remove",str(root))
+wait_scan()
+assert not lib.change("remove",str(nested))
+wait_scan()
+assert not lib.source(vid["fid"]).isValid()
+assert (nested/"Course 01.mp4").read_bytes()==original
+w.close()
+engine.deleteLater()
+QTest.qWait(100)
+del engine
+QTest.qWait(100)
+prefs=(app.home/"ui.ini").read_text()
+assert "volume=0.5" in prefs and "page=1" in prefs, prefs
+lib.shutdown()
+print("Desktop smoke passed")
+
+
