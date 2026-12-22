@@ -10,7 +10,7 @@ Last updated: 2026-12-23. Phase 3 is built on branch `phase-3-durable`; phases 4
 |---|---|---|---|
 | 1 | 0.6 | Photos, albums and episodes | Shipped |
 | 2 | 0.7 | Live folders and a lighter app | Shipped |
-| 3 | 0.8 | Nothing gets lost: version control, file identity across renames, playlists and queue | Built, tests pass; not merged |
+| 3 | 0.8 | Nothing gets lost: version control, file identity across renames, playlists and queue | Built, packaged and tested; not merged |
 | 4 | 0.9 | Documents you can find: full-text search and better document viewers | Planned |
 | 5 | 0.10 | Courses: lessons, progress, bookmarks and notes | Planned |
 | 6 | 0.11 | Polish: picture-in-picture, codec messages, more photo dates, artist pictures | Planned |
@@ -222,7 +222,8 @@ OCR for screenshots and scanned PDFs, local semantic search, face grouping with 
 
 - Done: git repository with a baseline commit; `desktop.py` split into `classify.py`, `subtitles.py`, `views.py`, `playqueue.py`, `playlists.py`, `moves.py` and `library.py`; `test_upgrade.py` split into `phase_0()` to `phase_3()`; moves followed by live notices and by rescans; pending moves saved in index.db; playlist order, move, remove, rename and delete; the play queue restored after a restart.
 - Tests: `test_upgrade.py` (phases 0 to 3), `inspect_ui.py`, `check.py` and the source `--selftest` pass. A check with rename hints turned off makes the live-rename test fail, which shows the hints are what solve identical files. `bench_query.py` is unchanged against the 0.7 baseline (views about 0.7 s; search 24 to 35 ms between runs on both, so the 30 ms target is not met yet; this predates phase 3 and is carried to phase 4).
-- Not done yet: Build.bat packaged build and selftest, moving old ZIPs and logs into `archive/` (git ignores them, so this was not needed), and merging the branch.
+- Build.bat (2026-12-23): packaged build and selftest passed; release\Luma is 134 MB, the same as 0.7, with 594 files.
+- Not done yet: moving old ZIPs and logs into `archive/` (git ignores them, so this was not needed), and merging the branch.
 - Known limits: moves between an unwatched drive and anything else are found only at the next rescan, and only when they are unambiguous. Luma 0.7 cannot open the upgraded activity.db (the 0.8 upgrade keeps `activity.db.bak-1`).
 
 ## Decisions log
@@ -239,7 +240,7 @@ OCR for screenshots and scanned PDFs, local semantic search, face grouping with 
 ## Open questions for the user
 
 1. Settled: phase order approved by starting phase 3.
-5. Phase 3: run Build.bat (replaces release\Luma with 0.8) and merge `phase-3-durable` into master?
+5. Phase 3: Build.bat done. Merge `phase-3-durable` into master?
 2. Done: `git init`. Still open: move old ZIPs, logs and screenshots into `archive/` (not deleted)? Git already ignores them.
 3. Should "Open with default app" exist (phase 4), or should Copy path stay the only way out?
 4. Phase 8 installer: portable ZIP only, or also a per-user installer, which adds a build tool?
