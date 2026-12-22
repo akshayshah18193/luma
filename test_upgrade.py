@@ -1,15 +1,99 @@
-"""Regression checks using synthetic audio and disposable folders."""
-import os
-import tempfile
+"""Regression checks using synthetic audio and disposable folders.
+
+Run all phases:      python test_upgrade.py
+Run some phases:     python test_upgrade.py 1 3
+Each phase gets its own temporary profile. A failing phase is reported and the next one still runs."""
 import math
+import os
+import struct
+import sys
+import tempfile
+import time
+import traceback
 from array import array
 from pathlib import Path
 
-with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
-    os.environ["LOCALAPPDATA"] = profile
-    import app
-    from desktop import Library
+PROFILE = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+os.environ["LOCALAPPDATA"] = PROFILE.name
+BASE = Path(PROFILE.name).resolve()
+
+import app                                          # noqa: E402  (reads LOCALAPPDATA on import)
+from desktop import Library                         # noqa: E402
+from PySide6.QtCore import QCoreApplication, QBuffer, QIODevice  # noqa: E402
+from PySide6.QtGui import QImage, QColor            # noqa: E402
+
+qapp = QCoreApplication.instance() or QCoreApplication([])
+
+
+def use_profile(name):
+    """Point Luma at a fresh, empty profile and return a folder for that phase's fixtures."""
+    home = BASE / name / "LumaLocal"
+    home.mkdir(parents=True)
+    app.home, app.config, app.index_path = home, home / "library.json", home / "index.db"
+    app.state = dict(roots=[], lists={}, labels={}, exclude=[])
+    app.files, app.delta, app.index_mode = {}, None, "pending"
+    if hasattr(app, "moves"):
+        app.moves.clear()
+    app.status.update(busy=False, count=0, errors=0, message="", paused=False)
+    app.stop.clear()
+    app.pause.clear()
+    return BASE / name
+
+
+def wait(condition, what, seconds=15):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        qapp.processEvents()
+        if condition():
+            return
+        time.sleep(0.02)
+    raise TimeoutError(f"{what}: status={app.status}")
+
+
+def png(color):
+    image = QImage(64, 64, QImage.Format_RGB32)
+    image.fill(QColor(color))
+    buffer = QBuffer()
+    buffer.open(QIODevice.WriteOnly)
+    image.save(buffer, "PNG")
+    return bytes(buffer.data())
+
+
+def id3(title, artist, album, track, cover=None):
+    def frame(name, payload):
+        return name.encode() + struct.pack(">I", len(payload)) + b"\x00\x00" + payload
+    body = b"".join(frame(n, b"\x03" + v.encode()) for n, v in
+                    (("TIT2", title), ("TPE1", artist), ("TALB", album), ("TRCK", str(track))))
+    if cover:
+        body += frame("APIC", b"\x00image/png\x00\x03\x00" + cover)
+    size = len(body)
+    syncsafe = bytes(((size >> 21) & 127, (size >> 14) & 127, (size >> 7) & 127, size & 127))
+    return b"ID3\x03\x00\x00" + syncsafe + body + b"\xff\xfb\x90\x00" * 64
+
+
+def exif_jpeg(stamp, camera):
+    make, model, stamp = b"Acme\x00", camera.encode() + b"\x00", stamp.encode() + b"\x00"
+    data_off = 8 + 2 + 3 * 12 + 4
+    exif_off = data_off + len(make) + len(model)
+    tiff = b"II*\x00" + struct.pack("<IH", 8, 3)
+    tiff += struct.pack("<HHII", 0x010F, 2, len(make), data_off)
+    tiff += struct.pack("<HHII", 0x0110, 2, len(model), data_off + len(make))
+    tiff += struct.pack("<HHII", 0x8769, 4, 1, exif_off) + struct.pack("<I", 0) + make + model
+    tiff += struct.pack("<H", 1) + struct.pack("<HHII", 0x9003, 2, len(stamp), exif_off + 18) + struct.pack("<I", 0) + stamp
+    image = QImage(80, 60, QImage.Format_RGB32)
+    image.fill(QColor("#3070a0"))
+    buffer = QBuffer()
+    buffer.open(QIODevice.WriteOnly)
+    image.save(buffer, "JPG")
+    raw = bytes(buffer.data())
+    return raw[:2] + b"\xff\xe1" + struct.pack(">H", len(tiff) + 8) + b"Exif\x00\x00" + tiff + raw[2:]
+
+
+# ---------------------------------------------------------------- phase 0: 0.4 to 0.5 foundations
+
+def phase_0():
     from sound import Filter, BANDS
+    import sqlite3
 
     for index, hz in enumerate(BANDS):
         samples = array("f", (0.05 * math.sin(i * math.tau * hz / 48000)
@@ -26,7 +110,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
             assert dsp.bands[index][12] > 0
     print("Flat pass-through and +/-6 dB gain passed on all bands")
 
-    root = Path(profile).resolve() / "Media"
+    base = use_profile("Phase0")
+    root = base / "Media"
     lessons = root / "Movies" / "Lessons"
     lessons.mkdir(parents=True)
     for name in ("Lesson 10.mp4", "Lesson 2.mp4", "Lesson 1.mp4"):
@@ -67,8 +152,6 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
     assert query()[0]["size"]==7 and query()[0]["label"]=="Movies"
     print("Overlap, cancellation, offline root, rescans, folder filters, sorting and labels passed")
 
-    import sqlite3
-    import time
     stamp = app.files[fid][5]
     saved = dict(app.files)
     app.files = {}
@@ -93,7 +176,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
     assert len(app.files) == 5 and app.files[fid][5] == stamp
     print("Index persistence, incremental changes and first-indexed dates passed")
 
-    drive = Path(profile).resolve() / "Drive"
+    drive = base / "Drive"
     drive.mkdir()
     (drive/"away.mp3").write_bytes(b"song")
     app.state["roots"].append(str(drive))
@@ -159,10 +242,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
     lib.markPlayed(song)
     assert {s["key"]: s for s in lib.shelves()}["played"]["rows"][0]["fid"] == song
     lib.shutdown()
-    from desktop import Library as Fresh
-    again = Fresh()
+    again = Library()
     assert again.isFavorite(vid) and again.activity.resume_at(vid) == 0
-    assert not again.toggleFavorite(vid) or True
     again.shutdown()
     print("Favorites, resume positions, history and home rows passed")
 
@@ -174,49 +255,13 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
     assert [i["fid"] for i in lib.queue] == [str(n) for n in range(20)] and back == 5
     print("Shuffle keeps the current track and restores order")
 
-    # Phase 1: photo dates, song tags, albums, timeline, next episode and subtitles.
-    import struct, time
-    from PySide6.QtCore import QCoreApplication, QBuffer, QIODevice
-    from PySide6.QtGui import QImage, QColor
-    qapp = QCoreApplication.instance() or QCoreApplication([])
 
-    def png(color):
-        image = QImage(64, 64, QImage.Format_RGB32)
-        image.fill(QColor(color))
-        buffer = QBuffer()
-        buffer.open(QIODevice.WriteOnly)
-        image.save(buffer, "PNG")
-        return bytes(buffer.data())
+# ---------------------------------------------------------------- phase 1 (0.6)
 
-    def id3(title, artist, album, track, cover=None):
-        def frame(name, payload):
-            return name.encode() + struct.pack(">I", len(payload)) + b"\x00\x00" + payload
-        body = b"".join(frame(n, b"\x03" + v.encode()) for n, v in
-                        (("TIT2", title), ("TPE1", artist), ("TALB", album), ("TRCK", str(track))))
-        if cover:
-            body += frame("APIC", b"\x00image/png\x00\x03\x00" + cover)
-        size = len(body)
-        syncsafe = bytes(((size >> 21) & 127, (size >> 14) & 127, (size >> 7) & 127, size & 127))
-        return b"ID3\x03\x00\x00" + syncsafe + body + b"\xff\xfb\x90\x00" * 64
-
-    def exif_jpeg(stamp, camera):
-        make, model, stamp = b"Acme\x00", camera.encode() + b"\x00", stamp.encode() + b"\x00"
-        data_off = 8 + 2 + 3 * 12 + 4
-        exif_off = data_off + len(make) + len(model)
-        tiff = b"II*\x00" + struct.pack("<IH", 8, 3)
-        tiff += struct.pack("<HHII", 0x010F, 2, len(make), data_off)
-        tiff += struct.pack("<HHII", 0x0110, 2, len(model), data_off + len(make))
-        tiff += struct.pack("<HHII", 0x8769, 4, 1, exif_off) + struct.pack("<I", 0) + make + model
-        tiff += struct.pack("<H", 1) + struct.pack("<HHII", 0x9003, 2, len(stamp), exif_off + 18) + struct.pack("<I", 0) + stamp
-        image = QImage(80, 60, QImage.Format_RGB32)
-        image.fill(QColor("#3070a0"))
-        buffer = QBuffer()
-        buffer.open(QIODevice.WriteOnly)
-        image.save(buffer, "JPG")
-        raw = bytes(buffer.data())
-        return raw[:2] + b"\xff\xe1" + struct.pack(">H", len(tiff) + 8) + b"Exif\x00\x00" + tiff + raw[2:]
-
-    p1 = Path(profile).resolve() / "Phase1"
+def phase_1():
+    """Photo dates, song tags, albums, timeline, next episode and subtitles."""
+    from desktop import TIMELINE_ITEMS, TIMELINE_TITLE
+    p1 = use_profile("Phase1")
     album_dir, loose, photos, show = p1 / "Albums" / "Blue", p1 / "Loose", p1 / "Camera", p1 / "Show S01"
     for d in (album_dir, loose, photos, show):
         d.mkdir(parents=True)
@@ -238,16 +283,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
     app.scan(app.state["roots"])
     lib = Library()
     lib.refresh()
-
-    def settle():
-        for _ in range(500):
-            qapp.processEvents()
-            if not lib.reader.busy and not getattr(lib, "pending", None):
-                qapp.processEvents()
-                return
-            time.sleep(0.01)
-        raise TimeoutError("metadata reader did not finish")
-    settle()
+    wait(lambda: not lib.reader.busy and not getattr(lib, "pending", None), "metadata reader")
+    qapp.processEvents()
     songs = {r["title"]: r for r in lib.query("Music", "", "", "", "", 2, 60)["rows"]}
     assert set(songs) == {"First Song", "Second Song", "Third Song", "Moonlight"}, set(songs)
     assert songs["First Song"]["artist"] == "The Testers" and songs["First Song"]["album"] == "Blue Album"
@@ -273,7 +310,6 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
     kinds = [model.rows[k][0] for k in range(model.rowCount())]
     assert kinds == ["month", "row", "month", "row", "month", "row"], kinds
     assert [y["year"] for y in lib.timelineYears()] == [2021, 2019, 2016]
-    from desktop import TIMELINE_ITEMS, TIMELINE_TITLE
     assert model.data(model.index(0), TIMELINE_TITLE) == "March 2021"
     assert model.data(model.index(1), TIMELINE_ITEMS)[0]["n"] == 0
     window = lib.resultWindow(2, 2)
@@ -301,9 +337,16 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
     assert all(p.read_bytes() == data for p, data in originals.items()), "source files must not change"
     print("Photo dates, song tags, albums, timeline, next episode and subtitles passed")
 
-    # Phase 2: exclusions, pause and resume, live folder watching with incremental views.
-    import json, shutil, store
-    p2 = Path(profile).resolve() / "Phase2"
+
+# ---------------------------------------------------------------- phase 2 (0.7)
+
+def phase_2():
+    """Exclusions, pause and resume, live folder watching with incremental views, idle thumbnails."""
+    import json
+    import shutil
+    import threading
+    import store
+    p2 = use_profile("Phase2")
     for d in ("Keep", "Backup", "Many"):
         (p2 / d).mkdir(parents=True)
     (p2 / "Keep" / "one.mp4").write_bytes(b"v")
@@ -311,29 +354,17 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
     (p2 / "Backup" / "old.pdf").write_bytes(b"%PDF")
     for i in range(2000):
         (p2 / "Many" / f"page {i}.txt").write_text("x")
-    app.state["roots"], app.state["exclude"] = [str(p2)], []
-    app.index_path.unlink()                  # an earlier check left an index from a "newer" Luma
-    app.index_mode = "rewrite"
+    app.state["roots"] = [str(p2)]
     app.scan(app.state["roots"])
     lib = Library()
     lib.refresh()
-
-    def wait(condition, what, seconds=15):
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
-            qapp.processEvents()
-            if condition():
-                return
-            time.sleep(0.02)
-        raise TimeoutError(f"{what}: status={app.status} live={lib.live_busy} dirty={sorted(lib.dirty)[:5]} "
-                           f"watchers={list(lib.watchers)} shown={sorted(n for n in names() if not n.startswith("page"))} files={sorted(os.path.basename(r[0]) for r in app.files.values() if "page" not in r[0])} updates={updates if "updates" in globals() else None}")
 
     def names(section="Home"):
         return {r["name"] for r in lib.query(section, "", "", "", "", 2, 5000)["rows"]}
 
     idle = lambda: not app.status["busy"]
     assert lib.change("exclude", str(p2)), "a registered folder itself cannot be left out"
-    assert lib.change("exclude", str(Path(profile))), "only folders inside a registered folder"
+    assert lib.change("exclude", str(BASE)), "only folders inside a registered folder"
     assert not lib.change("exclude", str(p2 / "Backup"))
     wait(idle, "exclusion rescan")
     lib.refresh()
@@ -398,11 +429,11 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
     wait(lambda: "tune.mp3" not in names(), "folder removal")
     lib.shutdown()
     assert not lib.watchers
-    assert not any(t.name == "watch" and t.is_alive() for t in __import__("threading").enumerate())
+    assert not any(t.name == "watch" and t.is_alive() for t in threading.enumerate())
     print("Exclusions, scan pause and resume, live folder watching and incremental views passed")
 
     # Idle thumbnails: made in the background for the newest pictures, held while busy, promoted when on screen.
-    p3 = Path(profile).resolve() / "Idle"
+    p3 = p2.parent / "Phase2 idle"
     p3.mkdir()
     for i in range(6):
         (p3 / f"shot {i}.png").write_bytes(png(f"#{40*i:02x}8040"))
@@ -423,9 +454,31 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
     # A card that comes on screen jumps ahead of the background queue.
     last = list(lib.thumbs.idle)[-1]
     fid = lib.thumbs.pending[last]
-    item = lib.by_id[fid]
     assert lib.thumb(fid) == "" and last not in lib.thumbs.idle
     wait(lambda: not lib.thumbs.idle and not lib.thumbs.pending, "idle thumbnails")
     assert made() - before == 6 and lib.thumb(fid).startswith("file:")
     lib.shutdown()
     print("Idle thumbnails passed")
+
+
+PHASES = {name[6:]: fn for name, fn in globals().items() if name.startswith("phase_") and callable(fn)}
+
+
+def main(selected):
+    failed = []
+    for key in selected or sorted(PHASES, key=int):
+        print(f"--- phase {key}")
+        try:
+            PHASES[key]()
+        except Exception:
+            traceback.print_exc()
+            failed.append(key)
+            print(f"--- phase {key} FAILED")
+    print("All phases passed" if not failed else f"Failed phases: {', '.join(failed)}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    code = main(sys.argv[1:])
+    PROFILE.cleanup()
+    sys.exit(code)
