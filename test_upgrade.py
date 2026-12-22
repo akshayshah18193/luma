@@ -601,6 +601,71 @@ def phase_3():
     db.close()
     print("activity.db upgrade keeps a backup and the data")
 
+    # Playlists: arranged order, moving past offline tracks, removing, renaming and deleting.
+    import json
+    pl = use_profile("Phase3 playlists")
+    for n, name in enumerate(("a", "b", "c", "d")):
+        (pl / f"{name}.mp3").write_bytes(id3(f"Song {name}", "Band", "LP", n + 1))
+    list_originals = {p: p.read_bytes() for p in pl.rglob("*.mp3")}
+    app.state["roots"] = [str(pl)]
+    app.scan(app.state["roots"])
+    lib = Library()
+    lib.refresh()
+    fid = {r["name"][0]: r["fid"] for r in lib.query("Music", "", "", "", "", 2, 60)["rows"]}
+    assert lib.change("create", ":odd") and lib.change("create", "  ") , "reserved and empty names are refused"
+    assert not lib.change("create", "Road", fid["c"])
+    for k in "ab":
+        assert not lib.change("toggle", "Road", fid[k])
+    order = lambda name="Road", sort=2: [r["name"][0] for r in lib.query("Music", "", "", "", name, sort, 60)["rows"]]
+    assert order() == ["c", "a", "b"] and order(sort=7) == ["c", "a", "b"], "a playlist keeps its own order"
+    assert not lib.movePlaylistTrack("Road", fid["b"], -1) and order() == ["c", "b", "a"]
+    assert not lib.movePlaylistTrack("Road", fid["c"], -1) and order() == ["c", "b", "a"], "first stays first"
+    ghost = str(pl / "offline.mp3")
+    app.state["lists"]["Road"].insert(2, ghost)                   # a track on an unplugged drive
+    assert not lib.movePlaylistTrack("Road", fid["a"], -1)
+    assert app.state["lists"]["Road"] == [str(pl / "c.mp3"), str(pl / "a.mp3"), ghost, str(pl / "b.mp3")]
+    assert not lib.removeFromPlaylist("Road", fid["c"]) and order() == ["a", "b"]
+    assert lib.removeFromPlaylist("Road", fid["d"]), "a track not in the playlist"
+    assert not lib.change("create", "Gym")
+    assert lib.renamePlaylist("Road", "Gym") and lib.renamePlaylist("Road", ":x") and lib.renamePlaylist("Nope", "New")
+    assert not lib.renamePlaylist("Road", "Trip") and list(app.state["lists"]) == ["Trip", "Gym"], "renamed in place"
+    saved = json.loads(app.config.read_text("utf8"))["lists"]
+    assert saved["Trip"] == [str(pl / "a.mp3"), ghost, str(pl / "b.mp3")] and "Road" not in saved
+    assert not lib.deletePlaylist("Gym") and lib.deletePlaylist("Gym") and list(app.state["lists"]) == ["Trip"]
+    print("Playlists keep their order; move, remove, rename and delete are saved")
+
+    # The play queue survives a restart, follows a renamed track and skips one that is gone.
+    tracks = [fid[k] for k in "abcd"]
+    assert lib.enqueueList(tracks, 2, False) == 2
+    lib.saveQueuePlace(2, 42_000)
+    lib.shutdown()
+    lib = Library()
+    lib.refresh()
+    assert lib.restoreQueue() == dict(index=2, position=42_000)
+    assert [i["fid"] for i in lib.queue] == tracks
+    assert lib.setShuffle(True, 2) == 0 and lib.queue[0]["fid"] == fid["c"]
+    lib.saveQueuePlace(0, 5_000)
+    lib.shutdown()
+    os.rename(pl / "c.mp3", pl / "c2.mp3")                       # the current track is renamed
+    app.scan(app.state["roots"])
+    lib = Library()
+    lib.refresh()
+    c2 = next(f for f, r in app.files.items() if r[0].endswith("c2.mp3"))
+    assert lib.restoreQueue() == dict(index=0, position=5_000) and lib.queue[0]["fid"] == c2
+    assert lib.setShuffle(False, 0) == 2 and [i["fid"] for i in lib.queue] == [fid["a"], fid["b"], c2, fid["d"]]
+    lib.saveQueuePlace(2, 7_000)
+    lib.shutdown()
+    (pl / "c2.mp3").rename(pl.parent / "c2.mp3")                  # the current track leaves the library
+    app.scan(app.state["roots"])
+    lib = Library()
+    lib.refresh()
+    assert lib.restoreQueue() == dict(index=2, position=0), "the next track takes its place, from the start"
+    assert [i["fid"] for i in lib.queue] == [fid["a"], fid["b"], fid["d"]]
+    lib.shutdown()
+    (pl.parent / "c2.mp3").rename(pl / "c.mp3")
+    assert all(p.read_bytes() == data for p, data in list_originals.items()), "source files must not change"
+    print("The play queue is restored after a restart, follows renames and skips missing tracks")
+
     assert all(p.read_bytes() == data for p, data in originals.items() if p.exists()), "source files must not change"
     moved_bytes = {(p3 / "Music" / "Blue" / "again.mp3").read_bytes(), (p3 / "Videos" / "Kept" / "film.mp4").read_bytes()}
     assert moved_bytes == {originals[music / "a.mp3"], originals[videos / "film.mp4"]}

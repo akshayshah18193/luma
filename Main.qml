@@ -50,7 +50,7 @@ ApplicationWindow {
     onEffectiveVolumeChanged: library.setVolume(effectiveVolume)
     property bool theater: false
     property int restoreVisibility: Window.Windowed
-    readonly property bool typing: search.activeFocus || sources.typing || newList.typing
+    readonly property bool typing: search.activeFocus || sources.typing || newList.typing || listPanel.typing
     Settings {
         location: prefsFile
         category: "ui"
@@ -130,6 +130,25 @@ ApplicationWindow {
     property string musicView: "songs"
     readonly property bool musicDetail: page===2 && (playlist.indexOf(":album:")===0 || playlist.indexOf(":artist:")===0)
     readonly property bool musicGroups: page===2 && musicView!=="songs" && !musicDetail
+    // A playlist the user made: shown in its own order, as a list that can be rearranged.
+    readonly property bool userList: page===2 && playlist!=="" && playlist[0]!==":"
+    readonly property bool canArrange: userList && !search.text && !folder && !ext
+    function moveTrack(i, step) {
+        let row = result.rows[i]
+        if (!row || !canArrange) return
+        let error = library.movePlaylistTrack(playlist, row.fid, step)
+        if (error) { notice(error); return }
+        updateResults(true)
+        grid.currentIndex = Math.max(0, Math.min(result.rows.length - 1, i + step))
+    }
+    function removeTrack(i) {
+        let row = result.rows[i]
+        if (!row || !userList) return
+        let error = library.removeFromPlaylist(playlist, row.fid)
+        if (error) { notice(error); return }
+        updateResults(true)
+        notice("Removed from " + playlist + ". The song is still in its folder.")
+    }
     property var groups: []
     property var detailInfo: ({})
     property var metaInfo: ({busy:false, done:0, total:0})
@@ -283,9 +302,29 @@ ApplicationWindow {
         }
         return ""
     }
+    property bool queueRestored: false
+    property int pendingAudioSeek: 0
+    onLoadedChanged: if (loaded && !queueRestored) restoreQueue()
+    function restoreQueue() {
+        queueRestored = true
+        if (song.fid) return
+        let r = library.restoreQueue()
+        if (r.index === undefined) return
+        let next = library.song(r.index)
+        if (!next.fid) return
+        songIndex = r.index
+        song = Object.assign({}, next, {fav:library.isFavorite(next.fid)})
+        pendingAudioSeek = r.position || 0
+        audio.source = library.source(song.fid)     // ready but paused: Play continues where it stopped
+    }
+    function saveQueuePlace() { if (song.fid) library.saveQueuePlace(songIndex, audio.position) }
+    onClosing: saveQueuePlace()
+    Timer { interval:10000; repeat:true; running:audio.playing; onTriggered:saveQueuePlace() }
     function playAt(i) {
         let next=library.song(i)
         if (!next.fid) return
+        pendingAudioSeek=0
+        library.saveQueuePlace(i, 0)
         if (audio.source.toString()) audio.stop()
         audio.source=""
         songIndex=i; song=Object.assign({}, next, {fav:library.isFavorite(next.fid)})
@@ -450,7 +489,7 @@ ApplicationWindow {
                 onActivated:i=>{folder=i?model[i]:"";updateResults()}
             }
             MenuChoice { visible:!musicGroups && !musicDetail; implicitWidth:compact?124:144; model:["All formats"].concat(result.extensions); currentIndex:Math.max(0,model.indexOf(ext)); onActivated:i=>{ext=i?model[i]:"";updateResults()} }
-            MenuChoice { id:sort; objectName:"sort"; visible:!musicGroups && !musicDetail; model:["Newest first","Oldest first","Name A–Z","Largest first","Extension","Folder + name","Category","Name Z–A","Smallest first","Recently added"]; onActivated:updateResults() }
+            MenuChoice { id:sort; objectName:"sort"; visible:!musicGroups && !musicDetail && !userList; model:["Newest first","Oldest first","Name A–Z","Largest first","Extension","Folder + name","Category","Name Z–A","Smallest first","Recently added"]; onActivated:updateResults() }
         }
         Flickable {
             visible:page>0
@@ -483,6 +522,8 @@ ApplicationWindow {
                         currentIndex:Math.max(0,keys.indexOf(playlist))
                         onActivated:i=>{playlist=keys[i];updateResults()}
                     }
+                    IconBtn { visible:userList; symbol:"\uE8AC"; hint:"Rename playlist"; onClicked:listPanel.ask("rename", playlist) }
+                    IconBtn { visible:userList; symbol:"\uE74D"; hint:"Delete playlist"; onClicked:listPanel.ask("delete", playlist) }
                     ActionButton { text:"+ Playlist"; onClicked:newList.open() }
                     Primary { text:"\uE768   Play all"; enabled:result.total>0; onClicked:{shuffleOn=false; playAt(library.enqueue(false,-1))} }
                     ActionButton { text:"Shuffle"; enabled:result.total>0; onClicked:{shuffleOn=true; playAt(library.enqueue(true,-1))} }
@@ -566,9 +607,9 @@ ApplicationWindow {
             }
         }
         GridView {
-            id:grid
+            id:grid; objectName:"grid"
             visible:!homeRows && !timelineOn && !musicGroups
-            readonly property bool listMode:page===4 || musicDetail
+            readonly property bool listMode:page===4 || musicDetail || userList
             Layout.fillWidth:true; Layout.fillHeight:true
             clip:true; boundsBehavior:Flickable.StopAtBounds
             property bool square:page===2 || page===3
@@ -582,6 +623,13 @@ ApplicationWindow {
             Keys.onReturnPressed:openAt(currentIndex)
             Keys.onEnterPressed:openAt(currentIndex)
             Keys.onMenuPressed:if(currentItem)cardMenu.show(currentIndex,currentItem,24,24)
+            Keys.onDeletePressed:if(userList)removeTrack(currentIndex)
+            Keys.onPressed:event=>{
+                if (canArrange && (event.modifiers & Qt.AltModifier) && (event.key===Qt.Key_Up || event.key===Qt.Key_Down)) {
+                    moveTrack(currentIndex, event.key===Qt.Key_Up ? -1 : 1)
+                    event.accepted = true
+                }
+            }
             Keys.onUpPressed:event=>{
                 if (currentIndex < Math.max(1, Math.floor(width/cellWidth))) search.forceActiveFocus()
                 else event.accepted = false
@@ -667,8 +715,15 @@ ApplicationWindow {
                             Caption { id:format; anchors.centerIn:parent; text:tile.modelData.ext.toUpperCase()+"   "+sizeText(tile.modelData.size); color:"white"; font.pixelSize:11; font.weight:700 }
                         }
                     }
+                    Row {
+                        id:arrange; visible:canArrange && (tile.hovered || tile.selected)
+                        anchors { right:parent.right; rightMargin:8; verticalCenter:parent.verticalCenter }
+                        IconBtn { symbol:"\uE70E"; hint:"Move up  (Alt+Up)"; enabled:tile.index>0; onClicked:moveTrack(tile.index, -1) }
+                        IconBtn { symbol:"\uE70D"; hint:"Move down  (Alt+Down)"; enabled:tile.index<result.total-1; onClicked:moveTrack(tile.index, 1) }
+                        IconBtn { symbol:"\uE711"; hint:"Remove from playlist  (Delete)"; onClicked:removeTrack(tile.index) }
+                    }
                     Column {
-                        x:grid.listMode?82:6; y:grid.listMode?10:cover.height+7; width:parent.width-x-8; spacing:3
+                        x:grid.listMode?82:6; y:grid.listMode?10:cover.height+7; width:parent.width-x-8-(arrange.visible?arrange.width:0); spacing:3
                         Label {
                             textFormat:Text.PlainText; width:parent.width; elide:Text.ElideMiddle; font.weight:600
                             text:(musicDetail && detailInfo.kind==="album" && tile.modelData.track?tile.modelData.track+".   ":"")+tile.modelData.title
@@ -841,6 +896,7 @@ ApplicationWindow {
     }
     SourcesPanel { id: sources }
     NewListPanel { id: newList }
+    PlaylistPanel { id: listPanel }
     CardMenu { id: cardMenu }
     KeysHelp { id: keysHelp }
     QueuePanel { id: queuePanel }
@@ -860,7 +916,13 @@ ApplicationWindow {
 
     MediaPlayer {
         id:audio; objectName:"audio"
-        onMediaStatusChanged:if(mediaStatus===MediaPlayer.EndOfMedia)nextTrack(true)
+        onMediaStatusChanged:{
+            if (mediaStatus===MediaPlayer.EndOfMedia) nextTrack(true)
+            else if ((mediaStatus===MediaPlayer.LoadedMedia || mediaStatus===MediaPlayer.BufferedMedia) && pendingAudioSeek>0 && seekable) {
+                position=pendingAudioSeek; pendingAudioSeek=0
+            }
+        }
+        onPlayingChanged:function() { if (!audio.playing) saveQueuePlace() }
         onErrorOccurred:notice("Cannot play this track. Check the file or codec.")
     }
     Dock { id: dock }

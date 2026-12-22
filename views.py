@@ -7,7 +7,6 @@ from operator import itemgetter
 
 from PySide6.QtCore import Slot, QUrl, QAbstractListModel, QModelIndex, Qt, QByteArray
 
-import app
 from classify import natural
 
 FAVORITES = ":favorites"
@@ -136,8 +135,10 @@ class Views:
             rows = sorted((i for i in self.pools["Music"] if name in (i["artist"].casefold(), i["albumartist"].casefold())),
                           key=lambda i: (-(i["year"] or 0), self.natural(i["album"]), i["disc"], i["track"] or 9999))
         elif playlist:
-            tracks = set(app.state["lists"].get(playlist, []))
-            rows = [i for i in rows if i["path"] in tracks]
+            # A playlist keeps the order the user arranged, whatever the section's sort.
+            rows = self.arranged(playlist)
+            if section != "Home":
+                rows = [i for i in rows if i["section"] == section]
         if term or folder or label or ext:
             find = self.find
             rows = [i for i in rows if (not term or term in find.get(i["fid"], ""))

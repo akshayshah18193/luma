@@ -16,6 +16,7 @@ import subtitles as subtitle_files
 from activity import Activity
 from classify import SECTIONS, BROWSABLE, describe
 from playqueue import PlayQueue
+from playlists import Playlists, valid_name
 from sound import Equalizer
 from thumbs import Thumbs
 from views import Views, Timeline
@@ -36,7 +37,7 @@ class Covers(QtQuick.QQuickImageProvider):
         return image
 
 
-class Library(QObject, Views, PlayQueue):
+class Library(QObject, Views, PlayQueue, Playlists):
     thumbReady = Signal(str, str)
     metaChanged = Signal()
     _metaArrived = Signal(object)
@@ -66,6 +67,7 @@ class Library(QObject, Views, PlayQueue):
         self.timeline = Timeline()
         self.album_cache = None
         self.by_id = {}
+        self.path_index = None
         self.items = []
         self.results = []
         self.queue = []
@@ -287,6 +289,7 @@ class Library(QObject, Views, PlayQueue):
         self.extensions = {s: sorted({i["ext"] for i in pool}) for s, pool in self.pools.items()}
         self.folders = {s: sorted({i["folder"] for i in pool}, key=self.natural) for s, pool in self.pools.items()}
         self.sorted.clear()
+        self.path_index = None
         self.memories = None
         self.album_cache = None
         self.premake_timer.start()
@@ -626,7 +629,8 @@ class Library(QObject, Views, PlayQueue):
             elif action in ("create", "toggle"):
                 lists = app.state["lists"]
                 if action == "create":
-                    if not value or value in lists:
+                    value = valid_name(value, lists)
+                    if not value:
                         return "Choose a new playlist name."
                     lists[value] = []
                 if fid:

@@ -2,7 +2,7 @@
 
 This file holds the plan between sessions. Read it before starting work. Update it when a phase starts, when a phase ends and whenever a decision changes. Agents.md.txt has the standing rules (privacy, read-only originals, four sections, offline only). CHANGELOG.md records what shipped. This file covers what comes next and why.
 
-Last updated: 2026-12-23. All phases are planned; none after phase 2 is approved yet.
+Last updated: 2026-12-23. Phase 3 is built on branch `phase-3-durable`; phases 4 to 8 are planned.
 
 ## Status
 
@@ -10,7 +10,7 @@ Last updated: 2026-12-23. All phases are planned; none after phase 2 is approved
 |---|---|---|---|
 | 1 | 0.6 | Photos, albums and episodes | Shipped |
 | 2 | 0.7 | Live folders and a lighter app | Shipped |
-| 3 | 0.8 | Nothing gets lost: version control, file identity across renames, playlists and queue | Planned |
+| 3 | 0.8 | Nothing gets lost: version control, file identity across renames, playlists and queue | Built, tests pass; not merged |
 | 4 | 0.9 | Documents you can find: full-text search and better document viewers | Planned |
 | 5 | 0.10 | Courses: lessons, progress, bookmarks and notes | Planned |
 | 6 | 0.11 | Polish: picture-in-picture, codec messages, more photo dates, artist pictures | Planned |
@@ -62,11 +62,11 @@ Phases 1 and 2 are covered by `test_upgrade.py`, in the sections headed `# Phase
   - re-keys `labels` in library.json;
   - rewrites paths inside `lists`, so playlists keep their old format and older Luma versions can still read them;
   - keeps the `indexed` date and cached meta.db entries.
-- If a file disappears with no match, its activity rows stay for 90 days in case it comes back (for example an unplugged drive). A cleanup removes orphans older than that, and never touches files that are only offline.
+- If a file disappears with no match, its activity rows stay, so it gets its data back if it returns to the same path (for example an unplugged drive). No orphan cleanup in 0.8; see the decisions log.
 
 ### 3.3 Playlists and queue
 - Add a **Playlist order** sort, which becomes the default inside a playlist. Today, playlists display in the section's sort order.
-- Reorder playlists by drag, or with Alt+Up and Alt+Down, plus Remove from playlist, Rename playlist and Delete playlist (with confirmation). The tracks themselves are never touched.
+- Reorder playlists with up and down buttons on each row, or Alt+Up and Alt+Down, plus Remove from playlist (Delete), Rename playlist and Delete playlist (with confirmation). The tracks themselves are never touched. Drag to reorder was deferred to the backlog.
 - Save the play queue in activity.db (schema 2: `queue(pos, fid)` and `queue_state(current, position, shuffle, repeat)`), so music resumes where it stopped after a restart. Entries for missing files are skipped.
 
 ### 3.4 Tests
@@ -218,16 +218,28 @@ Phases 1 and 2 are covered by `test_upgrade.py`, in the sections headed `# Phase
 
 OCR for screenshots and scanned PDFs, local semantic search, face grouping with explicit consent, similar-photo detection, movie metadata from local NFO files, backup and restore of library.json and activity.db, multiple profiles, a guided physical-organization tool (only with the full Agents.md safeguards).
 
+## Phase 3 outcome (2026-12-23)
+
+- Done: git repository with a baseline commit; `desktop.py` split into `classify.py`, `subtitles.py`, `views.py`, `playqueue.py`, `playlists.py`, `moves.py` and `library.py`; `test_upgrade.py` split into `phase_0()` to `phase_3()`; moves followed by live notices and by rescans; pending moves saved in index.db; playlist order, move, remove, rename and delete; the play queue restored after a restart.
+- Tests: `test_upgrade.py` (phases 0 to 3), `inspect_ui.py`, `check.py` and the source `--selftest` pass. A check with rename hints turned off makes the live-rename test fail, which shows the hints are what solve identical files. `bench_query.py` is unchanged against the 0.7 baseline (views about 0.7 s; search 24 to 35 ms between runs on both, so the 30 ms target is not met yet; this predates phase 3 and is carried to phase 4).
+- Not done yet: Build.bat packaged build and selftest, moving old ZIPs and logs into `archive/` (git ignores them, so this was not needed), and merging the branch.
+- Known limits: moves between an unwatched drive and anything else are found only at the next rescan, and only when they are unambiguous. Luma 0.7 cannot open the upgraded activity.db (the 0.8 upgrade keeps `activity.db.bak-1`).
+
 ## Decisions log
 
 - 2026-12-23: The original phase plan was never written down. It was reconstructed from CHANGELOG and test_upgrade.py. The user asked for a review and proposals saved in this file so context survives between sessions.
 - 2026-12-23: The user asked to plan all phases before implementing any. Durability (phase 3) was moved ahead of documents, because file ids are path hashes and every later phase stores more per-file user data.
 - 2026-12-23: Playlists keep their path-based format in library.json and are rewritten on moves, so older Luma versions can still read them.
+- 2026-12-23: The user approved starting phase 3, which counts as approval of the phase order.
+- 2026-12-23: File ids stay path hashes. Instead of a new id scheme, moves are detected and user data is re-keyed (`Library.carry`), which keeps every existing file format and older versions working.
+- 2026-12-23: Orphan cleanup after 90 days was dropped for 0.8. Activity rows carry no "last seen" time, so age could not be judged safely, and the rows are tiny.
+- 2026-12-23: Playlist reordering uses buttons and keys rather than drag; drag in a GridView needs more work than it is worth now.
 - 2026-12-23: Notes live in activity.db with their own FTS table, not in text.db, because notes are user data and text.db is rebuildable.
 
 ## Open questions for the user
 
-1. Approve this phase order (3 durability, 4 documents, 5 courses, 6 polish, 7 storage, 8 ship)?
-2. OK to `git init` and move old ZIPs, logs and screenshots into `archive/` (not deleted)?
+1. Settled: phase order approved by starting phase 3.
+5. Phase 3: run Build.bat (replaces release\Luma with 0.8) and merge `phase-3-durable` into master?
+2. Done: `git init`. Still open: move old ZIPs, logs and screenshots into `archive/` (not deleted)? Git already ignores them.
 3. Should "Open with default app" exist (phase 4), or should Copy path stay the only way out?
 4. Phase 8 installer: portable ZIP only, or also a per-user installer, which adds a build tool?

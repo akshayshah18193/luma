@@ -1,4 +1,4 @@
-Luma Desktop 0.7  |  Windows x64
+Luma Desktop 0.8  |  Windows x64
 
 Extract the whole Windows ZIP and double-click Luma.exe. Keep _internal
 beside it. In the development folder, double-click Start.bat. Close any
@@ -77,6 +77,11 @@ filename. Manual labels take priority. Unclear videos stay in Unsorted.
 
 Open a track to play it or edit playlists. Play all and Shuffle use the
 filtered results. Audio continues across sections and pauses for video.
+A playlist plays in the order you arrange: hover a song and use the up,
+down and remove buttons, or press Alt+Up, Alt+Down and Delete. Rename
+and Delete sit beside the playlist menu. Deleting a playlist or removing
+a song from it never touches the song files. The play queue is saved:
+after a restart the last song waits, paused, where you stopped.
 The music player uses embedded cover art when Qt exposes it, then local
 cover.jpg, cover.jpeg, folder.jpg, front.jpg, cover.png or folder.png in
 the same directory, then a colored record design. Open EQ in the bottom
@@ -85,10 +90,19 @@ presets. EQ controls apply to music only. Keep gain modest
 to avoid clipping. EQ requires a compatible 48 kHz stereo float output.
 Standard playback is used where that output is unavailable.
 Settings remain in %LOCALAPPDATA%\LumaLocal\library.json. Source paths,
-playlists and manual labels carry over from v0.2. Moving files can break
-links. The file index is saved in index.db in the same folder. It holds
-only data that a rescan can rebuild. A damaged index is renamed to
-index.db.damaged-<time> and rebuilt. The playback queue resets on exit.
+playlists and manual labels carry over from v0.2. The file index is saved
+in index.db in the same folder. It holds only data that a rescan can
+rebuild. A damaged index is renamed to index.db.damaged-<time> and rebuilt.
+
+Moving or renaming files keeps their favorites, watch progress, play
+history, labels, playlist places, song tags and thumbnails. In Live
+folders this happens within seconds; elsewhere at the next rescan. Luma
+recognizes a moved file by its size, date and name or folder, and never
+guesses: if two identical files move at once outside a Live folder, both
+start fresh. Moves found by a scan are kept in index.db until applied,
+so closing Luma at the wrong moment loses nothing.
+Upgrading to 0.8 copies activity.db to activity.db.bak-1 first. Luma 0.7
+cannot read the upgraded activity.db; restore the backup to go back.
 
 Limitations
 Some codecs, protected PDFs and older Office formats cannot be previewed.
@@ -135,8 +149,10 @@ The first test exercises the legacy loopback API. The second renders the
 desktop interface offscreen and exercises the scanner, media and PDF.
 The third also covers index persistence, incremental rescans, offline
 drives, damaged index recovery, exclusions, scan pause, live folder
-watching (it writes into a temporary folder and waits for the notices)
-and idle thumbnails.
+watching (it writes into a temporary folder and waits for the notices),
+idle thumbnails, moved and renamed files, playlists and the saved queue.
+It runs in phases, each in its own temporary profile; pass numbers to run
+some of them, such as test_upgrade.py 3.
 Install ffmpeg on PATH to include the synthetic video seek test.
 
 The EQ tests use generated PCM. The UI test requires a 48 kHz stereo
