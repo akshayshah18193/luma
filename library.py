@@ -43,6 +43,7 @@ class Library(QObject, Views, PlayQueue):
     liveUpdated = Signal("QVariantMap")      # files changed on disk and the views were updated
     _noticed = Signal()                      # a watcher thread saw a change
     _applied = Signal(object)                # a live update finished on its worker thread
+    filesMoved = Signal("QVariantMap")       # old fid -> new fid, after user data followed moved files
 
     def __init__(self):
         super().__init__()
@@ -79,6 +80,7 @@ class Library(QObject, Views, PlayQueue):
         # Live folder watching: notices collect in dirty and are applied together after a short quiet spell.
         self.watchers = {}
         self.dirty = set()
+        self.renames = []                    # (old path, new path) reported by watchers, hints for moves
         self.overflowed = False
         self.dirty_lock = threading.Lock()
         self.first_notice = 0.0
@@ -174,6 +176,7 @@ class Library(QObject, Views, PlayQueue):
 
     @Slot(result='QVariantMap')
     def refresh(self):
+        moved = self.carry(app.take_moves())
         snapshot = app.files
         prefixes = {r: os.path.normcase(os.path.join(r, "")) for r in app.state["roots"]}
         online = {r: os.path.isdir(r) for r in prefixes}
@@ -210,6 +213,9 @@ class Library(QObject, Views, PlayQueue):
                 self.pools["Home"] = self.items
                 self.rebuilt()
             self.sync_watchers()
+        if moved:
+            self.requeue(moved)
+            self.filesMoved.emit(moved)
         return dict(roots=[dict(path=r, online=ok, files=self.per_root.get(r, 0), watched=r in self.watchers)
                            for r, ok in roots],
                     exclude=list(app.state.get("exclude", [])),
@@ -329,7 +335,7 @@ class Library(QObject, Views, PlayQueue):
                 del self.watchers[root]
         for root in wanted:
             if root not in self.watchers and watch.watchable(root):
-                w = watch.Watcher(root, self.noticed, self.overflow)
+                w = watch.Watcher(root, self.noticed, self.overflow, self.renamed)
                 if w.ok:
                     self.watchers[root] = w
                 else:
@@ -344,6 +350,12 @@ class Library(QObject, Views, PlayQueue):
             self.dirty.add(path)
         if first:
             self._noticed.emit()
+
+    def renamed(self, old, new):
+        """Watcher thread: Windows reported a rename. Kept as a hint for recognizing moved files."""
+        with self.dirty_lock:
+            if len(self.renames) < 10000:
+                self.renames.append((old, new))
 
     def overflow(self, root):
         """Watcher thread: Windows dropped notices, so a full rescan is needed."""
@@ -365,6 +377,7 @@ class Library(QObject, Views, PlayQueue):
             return
         with self.dirty_lock:
             paths, self.dirty = self.dirty, set()
+            renames, self.renames = self.renames, []
             overflowed, self.overflowed = self.overflowed, False
         if overflowed:
             app.start()
@@ -373,12 +386,13 @@ class Library(QObject, Views, PlayQueue):
         if not paths:
             return
         self.live_busy = True
-        threading.Thread(target=lambda: self._applied.emit(self.run_live(paths)), name="live", daemon=True).start()
+        threading.Thread(target=lambda: self._applied.emit(self.run_live(paths, renames)), name="live",
+                         daemon=True).start()
 
     @staticmethod
-    def run_live(paths):
+    def run_live(paths, renames=()):
         try:
-            return app.update(paths)
+            return app.update(paths, renames)
         except Exception:
             return None
 
@@ -391,6 +405,49 @@ class Library(QObject, Views, PlayQueue):
             more = bool(self.dirty or self.overflowed)
         if more:
             self.schedule_live()
+
+    # ------------------------------------------------------------ moved and renamed files
+
+    def carry(self, pending):
+        """Make user data follow files that moved: favorites, progress, history, the saved queue, labels,
+        playlists, cached tags and thumbnails. Returns {old fid: new fid} for the moves applied."""
+        if not pending:
+            return {}
+        moved = {old: new for old, (new, _) in pending.items()}
+        self.activity.carry(moved)
+        self.favs = set(self.activity.favorites())
+        self.meta.rekey(moved)
+        for old, new in moved.items():
+            if old in self.known:
+                self.known[new] = dict(self.known.pop(old), fid=new)
+        self.thumbs.rekey(moved)
+        labels = app.state["labels"]
+        # Playlists store paths, which older Luma versions also read, so the paths themselves are updated.
+        paths = {}
+        for old, (new, path) in pending.items():
+            record = app.files.get(new)
+            if record:
+                paths[path] = record[0]
+        lists = app.state["lists"]
+        if any(f in moved for f in labels) or any(p in paths for songs in lists.values() for p in songs):
+            before = app.state
+            relabeled = {f: v for f, v in labels.items() if f not in moved}
+            relabeled.update((moved[f], v) for f, v in labels.items() if f in moved)
+            app.state = dict(before, labels=relabeled,
+                             lists={name: [paths.get(p, p) for p in songs] for name, songs in lists.items()})
+            try:
+                app.save()
+            except OSError:
+                app.state = before           # library.json unwritable: index.db keeps the moves for next time
+                return moved
+        app.forget_moves(pending)
+        return moved
+
+    def requeue(self, moved):
+        """Point the play queue at the moved files' new cards."""
+        by_id = self.by_id
+        swap = lambda rows: [by_id.get(moved.get(i.get("fid"), ""), i) for i in rows]
+        self.queue, self.original = swap(self.queue), swap(self.original)
 
     # ------------------------------------------------------------ media details
 

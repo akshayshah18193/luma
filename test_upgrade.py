@@ -461,6 +461,151 @@ def phase_2():
     print("Idle thumbnails passed")
 
 
+# ---------------------------------------------------------------- phase 3 (0.8)
+
+def phase_3():
+    """Moved and renamed files keep favorites, progress, history, labels, playlists, tags and thumbnails."""
+    import sqlite3
+    import store
+    import watch
+    from activity import Activity
+    p3 = use_profile("Phase3")
+    music, videos, photos, dups = p3 / "Music" / "Blue", p3 / "Videos", p3 / "Photos" / "Trip", p3 / "Dups"
+    for d in (music, videos, photos, dups / "One", dups / "Two"):
+        d.mkdir(parents=True)
+    (music / "a.mp3").write_bytes(id3("First Song", "The Testers", "Blue Album", 1))
+    (videos / "film.mp4").write_bytes(b"film" * 10)
+    (photos / "beach.png").write_bytes(png("#2288cc"))
+    for d in ("One", "Two"):                                   # identical twins: never matched
+        (dups / d / "twin.mp4").write_bytes(b"twin")
+        os.utime(dups / d / "twin.mp4", (1_600_000_000, 1_600_000_000))
+    originals = {p: p.read_bytes() for p in p3.rglob("*") if p.is_file()}
+    app.state["roots"] = [str(p3)]
+    real_watchable = watch.watchable
+    watch.watchable = lambda root: False                     # first part: changes arrive by rescan only
+    try:
+        app.scan(app.state["roots"])
+        lib = Library()
+        lib.refresh()
+        wait(lambda: not lib.reader.busy and not lib.pending, "metadata reader")
+        rows = {r["name"]: r for r in lib.query("Home", "", "", "", "", 2, 60)["rows"]}
+        song, film, beach = rows["a.mp3"]["fid"], rows["film.mp4"]["fid"], rows["beach.png"]["fid"]
+        twin = next(r["fid"] for r in rows.values() if r["path"].endswith(os.path.join("One", "twin.mp4")))
+        indexed = app.files[song][5]
+        assert lib.toggleFavorite(song) and lib.toggleFavorite(twin)
+        lib.savePosition(film, 120_000, 600_000)
+        lib.markPlayed(song)
+        assert not lib.change("label", "Movies", film)
+        assert not lib.change("create", "Mix", song)
+        lib.thumb(beach)
+        wait(lambda: lib.thumb(beach).startswith("file:"), "thumbnail")
+        thumbs = lambda fid: [p.name for p in (app.home / "thumbs").glob(fid + "-*.jpg")]
+        assert thumbs(beach)
+        time.sleep(1.1)                                        # a re-indexed file would get a later date
+
+        os.rename(music / "a.mp3", music / "renamed.mp3")                     # renamed in place
+        (videos / "Kept").mkdir()
+        os.rename(videos / "film.mp4", videos / "Kept" / "film.mp4")          # moved to another folder
+        os.rename(photos, photos.with_name("Trip 2024"))                     # folder renamed
+        for a, b in (("One", "Three"), ("Two", "Four")):                    # both twins moved: ambiguous
+            (dups / b).mkdir()
+            os.rename(dups / a / "twin.mp4", dups / b / "twin.mp4")
+        app.scan(app.state["roots"])
+        assert app.status["moved"] == 3 and app.status["added"] == 2 and app.status["removed"] == 2, app.status
+        assert store.load_moves(app.index_path), "moves wait in index.db until applied"
+        moved = []
+        lib.filesMoved.connect(moved.append)
+        lib.refresh()
+        assert len(moved) == 1 and len(moved[0]) == 3 and not store.load_moves(app.index_path)
+        rows = {r["path"]: r for r in lib.query("Home", "", "", "", "", 2, 60)["rows"]}
+        song2 = rows[str(music / "renamed.mp3")]["fid"]
+        film2 = rows[str(videos / "Kept" / "film.mp4")]["fid"]
+        beach2 = rows[str(photos.with_name("Trip 2024") / "beach.png")]["fid"]
+        assert moved[0] == {song: song2, film: film2, beach: beach2}
+        assert lib.isFavorite(song2) and not lib.isFavorite(song)
+        assert lib.resumeAt(film2) == 120_000 and lib.resumeAt(film) == 0
+        assert lib.activity.recent()[0] == song2
+        assert rows[str(videos / "Kept" / "film.mp4")]["label"] == "Movies" and film not in app.state["labels"]
+        assert app.state["lists"]["Mix"] == [str(music / "renamed.mp3")]
+        assert lib.query("Music", "", "", "", "Mix", 0, 60)["total"] == 1
+        assert app.files[song2][5] == indexed, "a moved file keeps its first-indexed date"
+        assert rows[str(music / "renamed.mp3")]["title"] == "First Song" and not lib.pending, "tags are not read again"
+        assert thumbs(beach2) and not thumbs(beach), "thumbnails follow"
+        twin3 = next(f for f, r in app.files.items() if r[0].endswith(os.path.join("Three", "twin.mp4")))
+        assert not lib.isFavorite(twin3), "ambiguous twins are never matched"
+        lib.shutdown()
+        print("Rescan: renamed, moved and folder-renamed files keep their data; twins stay unmatched")
+
+        # Crash after the scan saved the moves but before user data followed them: the next start applies them.
+        os.rename(music / "renamed.mp3", music / "again.mp3")
+        app.scan(app.state["roots"])
+        app.moves.clear()
+        app.files = {}
+        app.load()
+        assert app.moves, "pending moves are read back from index.db"
+        lib = Library()
+        lib.refresh()
+        song3 = next(f for f, r in app.files.items() if r[0].endswith("again.mp3"))
+        assert lib.isFavorite(song3) and app.state["lists"]["Mix"] == [str(music / "again.mp3")]
+        assert not store.load_moves(app.index_path)
+        lib.shutdown()
+        print("Moves saved before a crash are applied on the next start")
+    finally:
+        watch.watchable = real_watchable
+
+    # Live: a renamed folder holding two identical files is only solvable with the rename Windows reports.
+    show = p3 / "Show"
+    for season in ("S1", "S2"):
+        (show / season).mkdir(parents=True)
+        (show / season / "episode.mp4").write_bytes(b"same")
+        os.utime(show / season / "episode.mp4", (1_600_000_000, 1_600_000_000))
+    app.scan(app.state["roots"])
+    lib = Library()
+    lib.refresh()
+    assert str(p3) in lib.watchers
+    eps = sorted(f for f, r in app.files.items() if r[0].endswith("episode.mp4"))
+    for fid in eps:
+        lib.toggleFavorite(fid)
+    lib.savePosition(eps[0], 90_000, 600_000)
+    before = {app.files[f][0]: f for f in eps}
+    os.rename(show, p3 / "Show renamed")
+    wait(lambda: any("Show renamed" in r[0] for r in app.files.values()) and not app.moves, "live folder rename")
+    lib.refresh()
+    after = {r[0]: f for f, r in app.files.items() if r[0].endswith("episode.mp4")}
+    for path, old in before.items():
+        new = after[path.replace("Show", "Show renamed", 1)]
+        assert lib.isFavorite(new), path
+        assert (lib.resumeAt(new) == 90_000) == (old == eps[0])
+    lib.shutdown()
+    print("Live folder renames keep data for identical files, using the rename Windows reports")
+
+    # activity.db 1 -> 2: backed up first, data kept, safe to run twice.
+    home = use_profile("Phase3 upgrade") / "LumaLocal"
+    old = home / "activity.db"
+    with sqlite3.connect(old) as db:
+        db.executescript("""CREATE TABLE progress(fid TEXT PRIMARY KEY, position INTEGER NOT NULL,
+            duration INTEGER NOT NULL, updated INTEGER NOT NULL, finished INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+            CREATE TABLE plays(fid TEXT PRIMARY KEY, count INTEGER NOT NULL, last INTEGER NOT NULL) WITHOUT ROWID;
+            CREATE TABLE favorites(fid TEXT PRIMARY KEY, added INTEGER NOT NULL) WITHOUT ROWID;
+            INSERT INTO favorites VALUES ('abc', 1); PRAGMA user_version = 1;""")
+    db.close()
+    for _ in range(2):
+        a = Activity(old)
+        assert a.favorites() == ["abc"] and a.db.execute("PRAGMA user_version").fetchone()[0] == 2
+        a.save_queue(["x", "y"], ["y", "x"])
+        a.close()
+    backup = home / "activity.db.bak-1"
+    with sqlite3.connect(backup) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert db.execute("SELECT fid FROM favorites").fetchall() == [("abc",)]
+    db.close()
+    print("activity.db upgrade keeps a backup and the data")
+
+    assert all(p.read_bytes() == data for p, data in originals.items() if p.exists()), "source files must not change"
+    moved_bytes = {(p3 / "Music" / "Blue" / "again.mp3").read_bytes(), (p3 / "Videos" / "Kept" / "film.mp4").read_bytes()}
+    assert moved_bytes == {originals[music / "a.mp3"], originals[videos / "film.mp4"]}
+
+
 PHASES = {name[6:]: fn for name, fn in globals().items() if name.startswith("phase_") and callable(fn)}
 
 

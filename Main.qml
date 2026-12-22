@@ -333,6 +333,7 @@ ApplicationWindow {
                 if (scan.added) parts.push(scan.added + " new")
                 if (scan.changed) parts.push(scan.changed + " changed")
                 if (scan.removed) parts.push(scan.removed + " removed")
+                if (scan.moved) parts.push(scan.moved + " moved")
                 if (parts.length) notice("Library updated   ·   " + parts.join("   ·   "))
             }
         }
@@ -379,7 +380,13 @@ ApplicationWindow {
             if (counts.added) parts.push(counts.added + " new")
             if (counts.changed) parts.push(counts.changed + " changed")
             if (counts.removed) parts.push(counts.removed + " removed")
+            if (counts.moved) parts.push(counts.moved + " moved")
             if (parts.length && !viewer.opened) notice("Folders changed   ·   " + parts.join("   ·   "))
+        }
+        // Moved or renamed files get new ids. Keep the playing song and the open file pointed at them.
+        function onFilesMoved(moved) {
+            if (song.fid && moved[song.fid]) song = Object.assign({}, song, {fid:moved[song.fid]})
+            if (file.fid && moved[file.fid]) file = Object.assign({}, file, {fid:moved[file.fid]})
         }
     }
     ToolTip { id: toast; parent: Overlay.overlay; timeout: 4200; x:(win.width-width)/2; y:win.height-height-95 }

@@ -16,6 +16,7 @@ WAIT_OBJECT_0 = 0
 INFINITE = 0xFFFFFFFF
 DRIVE_FIXED = 3
 BUFFER_WORDS = 16384                     # 64 KB, DWORD aligned
+RENAMED_OLD_NAME, RENAMED_NEW_NAME = 4, 5
 
 
 class OVERLAPPED(ctypes.Structure):
@@ -87,13 +88,13 @@ def watchable(root):
 
 
 def parse(buffer, size):
-    """Relative names from a FILE_NOTIFY_INFORMATION chain."""
+    """(action, relative name) pairs from a FILE_NOTIFY_INFORMATION chain."""
     raw = ctypes.string_at(ctypes.addressof(buffer), size)
     names, offset = [], 0
     while offset + 12 <= size:
-        step, _action, length = int.from_bytes(raw[offset:offset + 4], "little"), \
+        step, action, length = int.from_bytes(raw[offset:offset + 4], "little"), \
             int.from_bytes(raw[offset + 4:offset + 8], "little"), int.from_bytes(raw[offset + 8:offset + 12], "little")
-        names.append(raw[offset + 12:offset + 12 + length].decode("utf-16-le", "replace"))
+        names.append((action, raw[offset + 12:offset + 12 + length].decode("utf-16-le", "replace")))
         if not step:
             break
         offset += step
@@ -101,12 +102,15 @@ def parse(buffer, size):
 
 
 class Watcher:
-    """Calls changed(path) for every notice under root, or overflow(root) when Windows dropped notices."""
+    """Calls changed(path) for every notice under root, or overflow(root) when Windows dropped notices.
 
-    def __init__(self, root, changed, overflow):
+    renamed(old path, new path), when given, also hears each rename Windows reports for a file or folder."""
+
+    def __init__(self, root, changed, overflow, renamed=None):
         self.root = root
         self.changed = changed
         self.overflow = overflow
+        self.renamed = renamed
         self.stop_event = k32.CreateEventW(None, True, False, None)
         self.ready = threading.Event()
         self.ok = False
@@ -125,6 +129,7 @@ class Watcher:
         buffer = (wintypes.DWORD * BUFFER_WORDS)()
         size = wintypes.DWORD()
         waits = (wintypes.HANDLE * 2)(done, self.stop_event)
+        old = None                                       # old half of a rename, which may end one buffer
         self.ok = True
         self.ready.set()
         try:
@@ -143,8 +148,15 @@ class Watcher:
                 if size.value == 0:
                     self.overflow(self.root)
                     continue
-                for name in parse(buffer, size.value):
-                    self.changed(os.path.join(self.root, name))
+                for action, name in parse(buffer, size.value):
+                    path = os.path.join(self.root, name)
+                    self.changed(path)
+                    if action == RENAMED_OLD_NAME:
+                        old = path
+                    elif action == RENAMED_NEW_NAME:
+                        if old and self.renamed:
+                            self.renamed(old, path)
+                        old = None
         finally:
             self.ok = False
             k32.CloseHandle(handle)
