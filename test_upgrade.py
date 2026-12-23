@@ -877,10 +877,10 @@ def check_reading_places():
             INSERT INTO favorites VALUES ('abc', 1); INSERT INTO queue VALUES (0, 0, 'q');
             PRAGMA user_version = 2;""")
     db.close()
-    assert SCHEMA == 3
+    assert SCHEMA >= 3
     for _ in range(2):
         a = Activity(old)
-        assert a.favorites() == ["abc"] and a.db.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert a.favorites() == ["abc"] and a.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA
         a.close()
     with sqlite3.connect(home / "activity.db.bak-2") as db:
         assert db.execute("PRAGMA user_version").fetchone()[0] == 2
@@ -1264,7 +1264,9 @@ def phase_5():
                                  exists=lambda p: p.endswith("New"))
     assert moves == {r"D:\A\Old": r"D:\A\New"}, moves
     assert courses.rewrite(r"D:\A\Old\Sub", moves) == r"D:\A\New\Sub" and courses.rewrite(r"D:\A\Older", moves) == r"D:\A\Older"
+    check_marks(lib, p5, found)
     lib.shutdown()
+    check_marks_upgrade()
 
     # meta.db 1 -> 2 gains durations and keeps the tags it had.
     home = use_profile("Phase5 meta") / "LumaLocal"
@@ -1283,6 +1285,99 @@ def phase_5():
     shutil.rmtree(home.parent, ignore_errors=True)
     print("Phase 5 courses OK: detection, roots, order, sections, resources, durations, next lesson, progress,"
           " overrides, renames")
+
+
+def check_marks(lib, p5, found):
+    """Bookmarks and notes: add, list, edit, delete, search, follow renames, survive a restart, export."""
+    course = next(c for c in found() if c["name"] == "Python 101")
+    first, second = course["lessons"][0], course["lessons"][1]
+    a, b = first["fid"], second["fid"]
+    note = lib.addMark("note", a, 65000, "  Closures capture variables\nsecond line  ")
+    mark = lib.addMark("bookmark", a, 5000, "")
+    assert note and mark
+    assert lib.addMark("note", a, 1000, "   ") == 0 and lib.addMark("bookmark", "missing", 1, "") == 0
+    assert lib.addMark("other", a, 1, "x") == 0 and lib.addMark("bookmark", a, -5, "") == 0
+    rows = lib.marks(a)
+    assert [(r["kind"], r["ms"], r["time"]) for r in rows] == [("bookmark", 5000, "0:05"), ("note", 65000, "1:05")], rows
+    assert rows[1]["text"] == "Closures capture variables\nsecond line"
+    lib.addMark("note", b, 3_725_000, "Généricité and traits")
+
+    hits = lib.query("Videos", "closures", "", "", "", 0, 60)["rows"]
+    assert [r["fid"] for r in hits] == [a] and hits[0]["where"] == "Note 1:05" and hits[0]["at"] == 65000, hits
+    assert "<b>" in hits[0]["snippet"] and "Closures" in hits[0]["snippet"]
+    hits = lib.query("Home", "genericite", "", "", "", 0, 60)["rows"]         # accents do not matter
+    assert [r["fid"] for r in hits] == [b] and hits[0]["where"] == "Note 1:02:05", hits
+    assert not lib.query("Documents", "closures", "", "", "", 0, 60)["rows"]
+    lib.query("Videos", "NEAR( AND", "", "", "", 0, 60)
+
+    assert lib.editNote(note, "Closures keep their scope") and lib.marks(a)[1]["text"] == "Closures keep their scope"
+    assert not lib.query("Videos", "capture", "", "", "", 0, 60)["rows"]     # the index follows edits
+    assert lib.query("Videos", "scope", "", "", "", 0, 60)["rows"]
+
+    text = lib.notesMarkdown(course["id"])
+    assert text.startswith("# Python 101\n") and "## Module 1" in text and "### Lesson 1" in text, text
+    assert "- [1:05] Closures keep their scope" in text and "- [1:02:05] Généricité and traits" in text, text
+    assert "0:05" not in text, "bookmarks are not exported"
+    out = BASE / "Phase5 export" / "notes.md"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    from PySide6.QtCore import QUrl
+    assert lib.exportNotes(course["id"], QUrl.fromLocalFile(str(out))) == ""
+    assert out.read_text("utf-8") == text
+    assert lib.exportNotes(course["id"], QUrl("https://example.com/x.md")) == "Choose a file to save to."
+    assert lib.exportNotes("nope", QUrl.fromLocalFile(str(out))) == "This course has no notes yet."
+    assert lib.exportNotes(course["id"], QUrl.fromLocalFile(str(BASE / "missing dir" / "x.md"))).startswith("Luma could not")
+
+    # A renamed video keeps its marks; they survive a restart.
+    old = first["path"]
+    os.rename(old, old[:-4] + " (intro).mp4")
+    app.scan(app.state["roots"])
+    lib.refresh()
+    moved = next(c for c in found() if c["name"] == "Python 101")["lessons"][0]
+    assert moved["fid"] != a and moved["name"] == "Lesson 1 (intro).mp4"
+    assert [r["kind"] for r in lib.marks(moved["fid"])] == ["bookmark", "note"] and not lib.marks(a)
+    assert [r["fid"] for r in lib.query("Videos", "scope", "", "", "", 0, 60)["rows"]] == [moved["fid"]]
+    lib.activity.close()
+    from activity import Activity
+    lib.activity = Activity(app.home / "activity.db")
+    assert len(lib.marks(moved["fid"])) == 2
+    assert lib.deleteMark("bookmark", mark) and [r["kind"] for r in lib.marks(moved["fid"])] == ["note"]
+    assert lib.editNote(note, "") and not lib.marks(moved["fid"])          # empty text deletes a note
+    assert not lib.query("Videos", "scope", "", "", "", 0, 60)["rows"]
+    print("Phase 5 marks OK: bookmarks and notes saved, searched, edited, deleted, exported, kept across renames")
+
+
+def check_marks_upgrade():
+    """activity.db 3 -> 4 keeps a backup and the data."""
+    import sqlite3
+    from activity import Activity, SCHEMA
+    home = use_profile("Phase5 activity") / "LumaLocal"
+    old = home / "activity.db"
+    with sqlite3.connect(old) as db:
+        db.executescript("""CREATE TABLE progress(fid TEXT PRIMARY KEY, position INTEGER NOT NULL,
+            duration INTEGER NOT NULL, updated INTEGER NOT NULL, finished INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+            CREATE TABLE plays(fid TEXT PRIMARY KEY, count INTEGER NOT NULL, last INTEGER NOT NULL) WITHOUT ROWID;
+            CREATE TABLE favorites(fid TEXT PRIMARY KEY, added INTEGER NOT NULL) WITHOUT ROWID;
+            CREATE TABLE queue(kind INTEGER NOT NULL, pos INTEGER NOT NULL, fid TEXT NOT NULL,
+                PRIMARY KEY(kind, pos)) WITHOUT ROWID;
+            CREATE TABLE queue_place(id INTEGER PRIMARY KEY CHECK(id = 0), current INTEGER NOT NULL,
+                position INTEGER NOT NULL);
+            CREATE TABLE reading(fid TEXT PRIMARY KEY, page INTEGER NOT NULL, pages INTEGER NOT NULL,
+                updated INTEGER NOT NULL) WITHOUT ROWID;
+            INSERT INTO favorites VALUES ('abc', 1); INSERT INTO reading VALUES ('doc', 4, 10, 1);
+            PRAGMA user_version = 3;""")
+    db.close()
+    assert SCHEMA == 4
+    for _ in range(2):
+        a = Activity(old)
+        assert a.favorites() == ["abc"] and a.reading_at("doc") == 4
+        assert a.db.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert a.add_mark("note", "v", 1000, "hello world") and a.search_notes('"hello"*')
+        a.close()
+    with sqlite3.connect(home / "activity.db.bak-3") as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert db.execute("SELECT count(*) FROM sqlite_master WHERE name = 'notes'").fetchone()[0] == 0
+    db.close()
+    print("Phase 5 activity upgrade OK: backup kept, data kept, notes searchable")
 
 
 PHASES = {name[6:]: fn for name, fn in globals().items() if name.startswith("phase_") and callable(fn)}

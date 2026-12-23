@@ -81,6 +81,12 @@ class Timeline(QAbstractListModel):
         self.endResetModel()
 
 
+def clock(ms):
+    """12:34 or 1:02:03."""
+    s = int(ms) // 1000
+    return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+
+
 class Views:
     @Slot(str, result=QUrl)
     def cover(self, folder):
@@ -127,7 +133,8 @@ class Views:
             if hit and hit[2] is None:                    # snippets are made only for rows that are shown
                 hit[2] = textindex.page_snippet(self.texts, hit[1], self.inside_text)
             out.append(dict(i, fav=i["fid"] in favs, progress=progress.get(i["fid"], 0.0),
-                            where=hit[0] if hit else "", snippet=hit[2] if hit else ""))
+                            where=hit[0] if hit else "", snippet=hit[2] if hit else "",
+                            at=hit[3] if hit and len(hit) > 3 else 0))
         return out
 
     @Slot(str, str, str, str, str, int, int, result='QVariantMap')
@@ -173,12 +180,28 @@ class Views:
             rows = named
             if term and section in ("Home", "Documents") and not playlist:
                 rows = rows + self.inside_documents(term, section, label, ext, set(i["fid"] for i in rows))
+            if term and section in ("Home", "Videos") and not playlist:
+                rows = rows + self.note_hits(term, label, ext, set(i["fid"] for i in rows))
         self.results = rows
         if playlist.startswith(COURSE) and playlist[len(COURSE):] in self.course_by_id():
             return dict(rows=self.lesson_rows(self.course_by_id()[playlist[len(COURSE):]], rows[:limit]),
                         total=len(rows), extensions=self.extensions[section], pending=False)
         return dict(rows=self.decorate(rows[:limit]), total=len(rows),
                     extensions=self.extensions[section], pending=self.content_pending)
+
+    def note_hits(self, term, label, ext, shown):
+        """Videos found by the words of a note, best note first, one row per video. Opening one seeks to the note."""
+        terms = textindex.parse(term)
+        out = []
+        for fid, ms, text in self.activity.search_notes(textindex.fts_query(terms)):
+            item = self.by_id.get(fid)
+            if (not item or fid in shown or item["section"] != "Videos" or (label and item["label"] != label)
+                    or (ext and item["ext"] != ext)):
+                continue
+            shown.add(fid)
+            self.inside[fid] = ["Note " + clock(ms), None, textindex.snippet(text, terms), ms]
+            out.append(item)
+        return out
 
     def inside_documents(self, term, section, label, ext, shown):
         """Documents that match only by their contents, best first, filtered like the name matches."""

@@ -50,7 +50,7 @@ ApplicationWindow {
     onEffectiveVolumeChanged: library.setVolume(effectiveVolume)
     property bool theater: false
     property int restoreVisibility: Window.Windowed
-    readonly property bool typing: search.activeFocus || sources.typing || newList.typing || listPanel.typing || coursePanel.typing
+    readonly property bool typing: search.activeFocus || sources.typing || newList.typing || listPanel.typing || coursePanel.typing || viewer.marks.typing
     Settings {
         location: prefsFile
         category: "ui"
@@ -289,7 +289,7 @@ ApplicationWindow {
         if (file.section !== "Music") library.markPlayed(file.fid)
         if (file.section==="Videos") {
             audio.pause()
-            pendingResume = library.resumeAt(file.fid)
+            pendingResume = file.at > 0 ? file.at : library.resumeAt(file.fid)     // a note hit opens at the note
             nextUp = findNext()
             subs = library.subtitles(file.fid)
             subIndex = subs.length ? 0 : -1
@@ -423,6 +423,15 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+3"; onActivated: go(2) }
     Shortcut { sequence: "Ctrl+4"; onActivated: go(3) }
     Shortcut { sequence: "Ctrl+5"; onActivated: go(4) }
+    FileDialog {
+        id: notesSaver
+        property string course: ""
+        title: "Export notes"
+        fileMode: FileDialog.SaveFile
+        nameFilters: ["Markdown (*.md)", "Text (*.txt)"]
+        currentFolder: StandardPaths.writableLocation(StandardPaths.DocumentsLocation)
+        onAccepted: { let e = library.exportNotes(course, selectedFile); notice(e || "Notes exported.") }
+    }
     FolderDialog {
         id: picker
         property string mode: "add"      // or "exclude": leave a subfolder out of the library
@@ -670,6 +679,14 @@ ApplicationWindow {
                     id:courseMenu
                     MenuItem { text:"Rename course\u2026"; onTriggered:coursePanel.ask(courseInfo.root, courseInfo.name) }
                     MenuItem { text:"Show in File Explorer"; onTriggered:{ let r=result.rows[0]; if (r) { let e=library.reveal(r.fid); if (e) notice(e) } } }
+                    MenuItem {
+                        objectName:"exportNotesItem"; text:"Export notes\u2026"
+                        onTriggered:{
+                            if (!library.notesMarkdown(courseInfo.id||"")) { notice("This course has no notes yet."); return }
+                            notesSaver.course=courseInfo.id; notesSaver.selectedFile=notesSaver.currentFolder+"/"+(courseInfo.name||"Course").replace(/[\\/:*?"<>|]/g,"_")+" notes.md"
+                            notesSaver.open()
+                        }
+                    }
                     MenuSeparator {}
                     MenuItem {
                         text:courseInfo.custom?"Remove course":"Not a course"

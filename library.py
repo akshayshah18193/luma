@@ -23,7 +23,7 @@ from playqueue import PlayQueue
 from playlists import Playlists, valid_name
 from sound import Equalizer
 from thumbs import Thumbs
-from views import Views, Timeline
+from views import Views, Timeline, clock
 from version import VERSION
 
 PREMAKE_DELAY = 20000        # ms after the library loads or changes
@@ -270,6 +270,66 @@ class Library(QObject, Views, PlayQueue, Playlists):
             fids = next(([i["fid"] for i in s["lessons"]] for s in course["sections"] if s["name"] == section),
                         [section] if any(i["fid"] == section for i in course["lessons"]) else [])
         self.activity.set_finished(fids, done)
+
+    # ------------------------------------------------------------ bookmarks and notes
+
+    @Slot(str, str, int, str, result=int)
+    def addMark(self, kind, fid, ms, text):
+        """Add a bookmark or a note at ms in a video. Returns its id, or 0 when nothing was saved."""
+        if fid not in self.by_id:
+            return 0
+        return self.activity.add_mark(kind, fid, ms, text)
+
+    @Slot(int, str, result=bool)
+    def editNote(self, note_id, text):
+        return self.activity.edit_note(note_id, text)
+
+    @Slot(str, int, result=bool)
+    def deleteMark(self, kind, mark_id):
+        return self.activity.delete_mark(kind, mark_id)
+
+    @Slot(str, result='QVariantList')
+    def marks(self, fid):
+        return [dict(m, time=clock(m["ms"])) for m in self.activity.marks(fid)]
+
+    @Slot(str, result=str)
+    def notesMarkdown(self, cid):
+        """A course's notes as Markdown: sections, lessons, and each note with its time."""
+        course = self.course_by_id().get(cid)
+        if not course:
+            return ""
+        notes = self.activity.notes_of(i["fid"] for i in course["lessons"])
+        lines = [f"# {course['name']}", ""]
+        named = len(course["sections"]) > 1 or course["sections"][0]["name"]
+        for section in course["sections"]:
+            lessons = [i for i in section["lessons"] if i["fid"] in notes]
+            if not lessons:
+                continue
+            if named:
+                lines += [f"## {section['name'] or course['name']}", ""]
+            for item in lessons:
+                lines += [f"{'###' if named else '##'} {item['name'].rsplit('.', 1)[0]}", ""]
+                for ms, text in notes[item["fid"]]:
+                    body = text.replace("\r\n", "\n").split("\n")
+                    lines.append(f"- [{clock(ms)}] {body[0]}")
+                    lines += [f"  {more}" for more in body[1:]]
+                lines.append("")
+        return "\n".join(lines).rstrip() + "\n" if notes else ""
+
+    @Slot(str, QUrl, result=str)
+    def exportNotes(self, cid, target):
+        """Write a course's notes to the file the user chose in the Save dialog. Returns "" or what went wrong."""
+        text = self.notesMarkdown(cid)
+        if not text:
+            return "This course has no notes yet."
+        path = Path(target.toLocalFile()) if target.isLocalFile() else None
+        if not path or not path.name:
+            return "Choose a file to save to."
+        try:
+            path.write_text(text, encoding="utf-8")
+        except OSError:
+            return "Luma could not write that file. Choose another folder."
+        return ""
 
     # Tests replace this, so no real app is started.
     launch = staticmethod(QDesktopServices.openUrl)

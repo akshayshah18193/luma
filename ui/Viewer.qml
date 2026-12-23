@@ -26,7 +26,10 @@ Panel {
     function step(d) { stepViewer(d) }
     Shortcut { sequence:"]"; enabled:viewer.playingVideo; onActivated:nudgeSpeed(1) }
     Shortcut { sequence:"["; enabled:viewer.playingVideo; onActivated:nudgeSpeed(-1) }
-    Shortcut { sequence:"N"; enabled:viewer.playingVideo && nextVideo()>=0; onActivated:playNextVideo() }
+    Shortcut { sequence:"N"; enabled:viewer.playingVideo && !marks.typing && nextVideo()>=0; onActivated:playNextVideo() }
+    Shortcut { sequence:"B"; enabled:viewer.playingVideo && !marks.typing; onActivated:marks.bookmark() }
+    Shortcut { sequence:"Shift+N"; enabled:viewer.playingVideo && !marks.typing; onActivated:marks.startNote() }
+    readonly property alias marks: marks
     Shortcut { sequence:"L"; enabled:viewer.opened; onActivated:toggleFavorite(file) }
     Shortcut { sequence:"P"; enabled:viewer.showingPicture; onActivated:setSlideshow(!slideshow) }
     Shortcut { sequence:"R"; enabled:viewer.showingPicture; onActivated:zoomer.rotate(90) }
@@ -219,6 +222,16 @@ Panel {
                     }
                 }
             }
+            MarksPanel {
+                id:marks
+                visible:false
+                anchors { right:parent.right; top:parent.top; bottom:parent.bottom; margins:12 }
+                width:Math.min(340, parent.width*0.45)
+                fid:viewer.playingVideo?(file.fid||""):""
+                player:video
+                onSaid:(text)=>notice(text)
+                onFidChanged:if (!fid) visible=false
+            }
             // The reader exists only while a PDF is open: Qt keeps a PDF file locked until its document object
             // is destroyed, and a locked file could not be renamed or deleted while Luma runs.
             Loader {
@@ -295,6 +308,11 @@ Panel {
             visible:screen.visible; Layout.fillWidth:true
             Layout.margins:theater?12:0
             Transport { Layout.fillWidth:true; player:video }
+            ToolButton {
+                objectName:"marksButton"; text:"\uE70B"; font.family:"Segoe MDL2 Assets"
+                Accessible.name:"Bookmarks and notes"; ToolTip.visible:hovered; ToolTip.text:"Bookmarks and notes  (B, Shift+N)"
+                checkable:true; checked:marks.visible; onClicked:marks.visible=!marks.visible
+            }
             ToolButton {
                 text:video.playbackRate+"\u00d7"; font.weight:Font.DemiBold
                 Accessible.name:"Playback speed"; ToolTip.visible:hovered; ToolTip.text:"Speed  ( [  and  ] )"

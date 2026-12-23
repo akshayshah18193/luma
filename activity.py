@@ -7,7 +7,8 @@ a file for as long as it keeps its path. A damaged file is renamed, not deleted.
 import sqlite3
 import time
 
-SCHEMA = 3                 # 1: progress, plays, favorites. 2: saved play queue. 3: reading places.
+SCHEMA = 4                 # 1: progress, plays, favorites. 2: saved play queue. 3: reading places.
+                           # 4: bookmarks and notes.
 RESUME_MIN = 15_000        # ms. Shorter positions start from the beginning.
 FINISHED_TAIL = 0.94       # Fraction watched that counts as finished.
 
@@ -61,6 +62,23 @@ class Activity:
                     fid TEXT PRIMARY KEY, page INTEGER NOT NULL, pages INTEGER NOT NULL,
                     updated INTEGER NOT NULL) WITHOUT ROWID;
                 CREATE INDEX IF NOT EXISTS reading_updated ON reading(updated);
+                CREATE TABLE IF NOT EXISTS bookmarks(
+                    id INTEGER PRIMARY KEY, fid TEXT NOT NULL, ms INTEGER NOT NULL,
+                    label TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
+                CREATE INDEX IF NOT EXISTS bookmarks_fid ON bookmarks(fid, ms);
+                CREATE TABLE IF NOT EXISTS notes(
+                    id INTEGER PRIMARY KEY, fid TEXT NOT NULL, ms INTEGER NOT NULL, text TEXT NOT NULL,
+                    created INTEGER NOT NULL, updated INTEGER NOT NULL);
+                CREATE INDEX IF NOT EXISTS notes_fid ON notes(fid, ms);
+                CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
+                    text, content='notes', content_rowid='id', tokenize='unicode61 remove_diacritics 2');
+                CREATE TRIGGER IF NOT EXISTS notes_added AFTER INSERT ON notes BEGIN
+                    INSERT INTO notes_fts(rowid, text) VALUES (new.id, new.text); END;
+                CREATE TRIGGER IF NOT EXISTS notes_removed AFTER DELETE ON notes BEGIN
+                    INSERT INTO notes_fts(notes_fts, rowid, text) VALUES ('delete', old.id, old.text); END;
+                CREATE TRIGGER IF NOT EXISTS notes_changed AFTER UPDATE OF text ON notes BEGIN
+                    INSERT INTO notes_fts(notes_fts, rowid, text) VALUES ('delete', old.id, old.text);
+                    INSERT INTO notes_fts(rowid, text) VALUES (new.id, new.text); END;
                 PRAGMA user_version = {SCHEMA};
             """)
         return db
@@ -201,6 +219,60 @@ class Activity:
                 self.read("SELECT fid, page, pages FROM reading WHERE page > 0 AND page < pages - 1 "
                           "ORDER BY updated DESC LIMIT ?", (limit,))]
 
+    # ---- bookmarks and notes: moments in a video, kept as user data ----
+
+    def add_mark(self, kind, fid, ms, text):
+        """A bookmark (text is its label, may be empty) or a note (text required). Returns its id or 0."""
+        text = (text or "").strip()[:4000]
+        if not self.db or ms < 0 or (kind == "note" and not text) or kind not in ("note", "bookmark"):
+            return 0
+        now = int(time.time())
+        try:
+            with self.db:
+                if kind == "note":
+                    cur = self.db.execute("INSERT INTO notes(fid, ms, text, created, updated) VALUES (?, ?, ?, ?, ?)",
+                                          (fid, int(ms), text, now, now))
+                else:
+                    cur = self.db.execute("INSERT INTO bookmarks(fid, ms, label, created) VALUES (?, ?, ?, ?)",
+                                          (fid, int(ms), text[:200], now))
+            return cur.lastrowid
+        except sqlite3.Error:
+            return 0
+
+    def edit_note(self, note_id, text):
+        text = (text or "").strip()[:4000]
+        if not text:
+            return self.delete_mark("note", note_id)
+        return self.write("UPDATE notes SET text = ?, updated = ? WHERE id = ?", (text, int(time.time()), note_id))
+
+    def delete_mark(self, kind, mark_id):
+        table = {"note": "notes", "bookmark": "bookmarks"}.get(kind)
+        return bool(table) and self.write(f"DELETE FROM {table} WHERE id = ?", (mark_id,))
+
+    def marks(self, fid):
+        """Bookmarks and notes of one video by time: [{kind, id, ms, text}]."""
+        rows = [dict(kind="bookmark", id=i, ms=ms, text=label) for i, ms, label in
+                self.read("SELECT id, ms, label FROM bookmarks WHERE fid = ?", (fid,))]
+        rows += [dict(kind="note", id=i, ms=ms, text=text) for i, ms, text in
+                 self.read("SELECT id, ms, text FROM notes WHERE fid = ?", (fid,))]
+        return sorted(rows, key=lambda r: (r["ms"], r["kind"] != "bookmark", r["id"]))
+
+    def notes_of(self, fids):
+        """{fid: [(ms, text)]} for exporting a course's notes."""
+        out = {}
+        for fid in fids:
+            rows = self.read("SELECT ms, text FROM notes WHERE fid = ? ORDER BY ms, id", (fid,))
+            if rows:
+                out[fid] = rows
+        return out
+
+    def search_notes(self, query, limit=100):
+        """[(fid, ms, text)] for notes matching an FTS query built by textindex.fts_query, best first."""
+        if not query:
+            return []
+        return self.read("SELECT notes.fid, notes.ms, notes.text FROM notes_fts JOIN notes ON notes.id = notes_fts.rowid "
+                         "WHERE notes_fts MATCH ? ORDER BY rank LIMIT ?", (query, limit))
+
     def carry(self, moved):
         """Re-key rows of files that moved, {old fid: new fid}. Done in two steps so swapped names work."""
         if not self.db or not moved:
@@ -208,7 +280,7 @@ class Activity:
         pairs = [("~" + new, old) for old, new in moved.items()]
         try:
             with self.db:
-                for table in ("progress", "plays", "favorites", "queue", "reading"):
+                for table in ("progress", "plays", "favorites", "queue", "reading", "bookmarks", "notes"):
                     self.db.executemany(f"UPDATE OR REPLACE {table} SET fid = ? WHERE fid = ?", pairs)
                     self.db.execute(f"UPDATE OR REPLACE {table} SET fid = substr(fid, 2) WHERE fid LIKE '~%'")
         except sqlite3.Error:

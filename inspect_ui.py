@@ -455,6 +455,27 @@ w.continueCourse()
 QTest.qWait(400)
 assert viewer.property("visible") and w.property("file")["name"]=="Lesson 1.mp4"
 assert lib.nextInFolder(w.property("file")["fid"])["name"]=="Lesson 2.mp4"
+# Bookmarks and notes: B and Shift+N, typing N in a note does not skip the lesson, the panel lists both.
+lesson=w.property("file")["fid"]
+marks=w.findChild(QObject,"marksPanel")
+QTest.keyClick(w,Qt.Key_B)
+QTest.qWait(150)
+assert [m["kind"] for m in lib.marks(lesson)]==["bookmark"], lib.marks(lesson)
+QTest.keyClick(w,Qt.Key_N,Qt.ShiftModifier)
+QTest.qWait(200)
+assert marks.property("visible") and marks.property("typing"), "Shift+N opens the note editor"
+for ch in "Nested scopes note":
+    QTest.keyClick(w,ch)
+QTest.keyClick(w,Qt.Key_Return,Qt.ControlModifier)
+QTest.qWait(200)
+assert w.property("file")["name"]=="Lesson 1.mp4", "typing N in a note must not jump to the next lesson"
+assert [(m["kind"],m["text"]) for m in lib.marks(lesson)]==[("bookmark",""),("note","Nested scopes note")], lib.marks(lesson)
+assert len(marks.property("rows"))==2 and not marks.property("typing"), (marks.property("rows"), marks.property("typing"), marks.property("editing"))
+grab("marks")
+hit=lib.query("Videos","nested scopes","","","",0,60)["rows"]
+assert [r["fid"] for r in hit]==[lesson] and hit[0]["where"]=="Note 0:00", hit
+for m in lib.marks(lesson):
+    lib.deleteMark(m["kind"],m["id"])
 viewer.close()
 QTest.qWait(300)
 lib.markWatched(cards[0]["id"],"Module 1",True)
