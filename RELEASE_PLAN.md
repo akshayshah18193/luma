@@ -2,14 +2,15 @@
 
 This plan covers how code reaches `main` and how releases are built and published. Product work lives in PLAN.md. Feature phases (phase 4 onward) wait until this plan is carried out.
 
-Status: **rollout in progress** (2026-12-23). Steps 1, 2, 4 and 5 are done. v0.8.0 is not published yet: the first run on `main` failed its tests (fixed on `fix/ci-test-job`, waiting for a pull request). Steps 3 and 6 (repository settings and ruleset) are not applied, because the GitHub CLI is not signed in.
+Status: **v0.8.0 published** (2026-12-23): https://github.com/akshayshah18193/luma/releases/tag/v0.8.0. Steps 1, 2, 4, 5, 7, 8 and 9 are done. Still open: steps 3 and 6 (repository settings and the `protect-main` ruleset), because the GitHub CLI is not signed in. Until then nothing technically stops a red pull request being merged.
 
 What happened (2026-12-23):
 - The user opened and merged PR #1 (phase 3 plus pipeline) themselves, as a merge commit, while its `test` check was red. Nothing blocked it because the ruleset was not applied yet.
-- release.yml on `main` ran: lint and build passed, test failed, so nothing was published and no tag was made. This is the pipeline working as designed.
+- release.yml on `main` then ran: lint and build passed, test failed, so nothing was published and no tag was made. The pipeline worked as designed.
 - The cause, found through public annotations (`ci.py`): the test job never built `luma_eq.dll`, which the equalizer tests load. Locally the DLL was present from an earlier build.
-- Fix: branch `fix/ci-test-job` (two commits from `main`): annotations, checks on branch pushes, and the DLL build in the test job. All three checks passed on GitHub's runners for these commits.
-- Next: the user opens a pull request from `fix/ci-test-job` on github.com and merges it once green. VERSION is still 0.8.0 with no tag, so that merge publishes v0.8.0.
+- PR #2 (`fix/ci-test-job`: annotations, checks on branch pushes, DLL built in the test job) was merged by the user. release.yml passed all jobs and published **v0.8.0**: `Luma-0.8.0-Windows-x64.zip` (56 MB, 635 files), `Luma-0.8.0-source.zip` (85 files, no binaries) and `SHA256SUMS.txt`.
+- Step 9 check: both checksums match; the downloaded app's `--selftest` passed on an empty temporary profile.
+- Found in step 9: SHA256SUMS.txt had Windows line endings, so `sha256sum -c` fails outside Windows. Fixed on branch `fix/sha256sums-lf` (waiting for a pull request; VERSION is unchanged, so merging it publishes nothing).
 - Without `gh`, Claude reads check results from the public API (`/commits/<sha>/check-runs` and each run's `/annotations`), which needs no sign-in for a public repository.
 
 Decided on 2026-12-23:
@@ -35,7 +36,7 @@ Decided on 2026-12-23:
 | Item | Now |
 |---|---|
 | Repository | https://github.com/akshayshah18193/luma (public). Local clone: `D:\project luma\Luma-Local-v0.2`. |
-| Branches | `main` (phase 3 and pipeline, PR #1), `fix/ci-test-job` (CI fix, waiting for a PR), `phase-4-documents` (phase 4 work; includes the CI fix). |
+| Branches | `main` (v0.8.0), `fix/sha256sums-lf` (waiting for a PR), `phase-4-documents` (phase 4 work). |
 | GitHub CLI | Installed at `C:\Program Files\GitHub CLI\gh.exe` but not signed in. |
 | Builds | `Build.bat` on this PC. PyInstaller one-folder build (`release\Luma`, 134 MB, 594 files) plus a packaged selftest. |
 | Version | Written by hand in README.txt ("Luma Desktop 0.8"), ui/Sidebar.qml ("v0.8") and CHANGELOG.md ("# 0.8 ..."). There is no single source. |

@@ -10,8 +10,8 @@ Last updated: 2026-12-23. Phase 3 is built on branch `phase-3-durable`; phases 4
 |---|---|---|---|
 | 1 | 0.6 | Photos, albums and episodes | Shipped |
 | 2 | 0.7 | Live folders and a lighter app | Shipped |
-| 3 | 0.8 | Nothing gets lost: version control, file identity across renames, playlists and queue | Merged to `main` (PR #1); not yet released, see RELEASE_PLAN.md |
-| R | - | Git, GitHub and release pipeline: see RELEASE_PLAN.md | Pipeline on `main`; CI fix waiting on branch `fix/ci-test-job`; ruleset not applied |
+| 3 | 0.8 | Nothing gets lost: version control, file identity across renames, playlists and queue | Shipped: v0.8.0 on GitHub |
+| R | - | Git, GitHub and release pipeline: see RELEASE_PLAN.md | Pipeline live, v0.8.0 published; ruleset not applied yet |
 | 4 | 0.9 | Documents you can find: full-text search and better document viewers | In progress: steps 1 and 2 of 7 done |
 | 5 | 0.10 | Courses: lessons, progress, bookmarks and notes | Planned |
 | 6 | 0.11 | Polish: picture-in-picture, codec messages, more photo dates, artist pictures | Planned |
