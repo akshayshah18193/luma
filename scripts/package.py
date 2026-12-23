@@ -38,7 +38,8 @@ def main(args):
                         "HEAD"], cwd=ROOT, check=True)
         made.append(source)
     sums = OUT / "SHA256SUMS.txt"
-    sums.write_text("".join(f"{sha256(p)}  {p.name}\n" for p in made), encoding="utf-8")
+    # LF endings, so `sha256sum -c` works on every system, not only on Windows.
+    sums.write_text("".join(f"{sha256(p)}  {p.name}\n" for p in made), encoding="utf-8", newline="\n")
     for p in made + [sums]:
         print(f"{p.name}  {p.stat().st_size / 1e6:.1f} MB")
     return 0
