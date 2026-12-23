@@ -338,6 +338,7 @@ class Views:
         upcoming = course_rules.next_lesson(course, lessons)
         speed = (app.state.get("courses") or {}).get("speed", {})
         return dict(info, id=course["id"], name=course["name"], root=course["root"], custom=course["custom"],
+                    topics=course_rules.topics_of(course, app.state.get("topics")),
                     sections=len(course["sections"]), resources=len(course["resources"]),
                     next=self.decorate([upcoming])[0] if upcoming else {},
                     nextIndex=course["lessons"].index(upcoming) if upcoming else 0,

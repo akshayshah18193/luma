@@ -485,6 +485,30 @@ info=w.property("courseInfo")
 assert info["done"]==2 and info["next"]["name"]=="Lesson 3.mp4", info
 assert "2 of 3 lessons" in w.findChild(QObject,"courseLine").property("text")
 lib.markWatched(cards[0]["id"],"*",False)
+# Topic chips filter the Courses view; Label this folder offers Undo.
+app.state["topics"]={"Maps":["atlas"]}
+w.setVideoView("courses")
+QTest.qWait(300)
+jsv=lambda v: v.toVariant() if hasattr(v,"toVariant") else v
+assert jsv(w.property("courseTopics"))==["Maps"], jsv(w.property("courseTopics"))
+w.setProperty("courseTopic","Maps")          # what a topic chip does
+QTest.qWait(150)
+assert w.property("courseTopic")=="Maps" and len(jsv(w.property("shownCourses")))==1
+del app.state["topics"]
+w.setProperty("courseTopic","")
+module2=str(course_dir/"Module 2")
+w.labelFolder(module2,"Unsorted")
+QTest.qWait(300)
+undo=w.findChild(QObject,"undoToast")
+assert undo.property("visible") and "Unsorted" in undo.property("text"), undo.property("text")
+assert lib.folderRule(module2)=="Unsorted"
+lesson3=lambda: next(i["label"] for i in lib.by_id.values() if i["path"].endswith("Lesson 3.mp4") and "Atlas" in i["path"])
+assert lesson3()=="Unsorted"
+grab("undo")
+QMetaObject.invokeMethod(w.findChild(QObject,"undoButton"),"clicked")
+QTest.qWait(300)
+assert not undo.property("visible") and lib.folderRule(module2)=="" and "rules" not in app.state
+assert lesson3()=="Knowledge & Learning"
 w.setVideoView("files")
 assert not w.findChild(QObject,"courseView").property("visible")
 shutil.rmtree(course_dir)

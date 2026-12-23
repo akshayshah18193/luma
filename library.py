@@ -18,7 +18,7 @@ import textindex
 import watch
 import subtitles as subtitle_files
 from activity import Activity
-from classify import SECTIONS, BROWSABLE, describe
+from classify import SECTIONS, BROWSABLE, RULED, describe
 from playqueue import PlayQueue
 from playlists import Playlists, valid_name
 from sound import Equalizer
@@ -270,6 +270,45 @@ class Library(QObject, Views, PlayQueue, Playlists):
             fids = next(([i["fid"] for i in s["lessons"]] for s in course["sections"] if s["name"] == section),
                         [section] if any(i["fid"] == section for i in course["lessons"]) else [])
         self.activity.set_finished(fids, done)
+
+    # ------------------------------------------------------------ folder label rules
+
+    @Slot(str, str, result='QVariantMap')
+    def folderLabel(self, folder, label):
+        """Label every video or picture in a folder and below it; "" removes the folder's rule.
+        Returns {error, previous}: previous is the rule's old label, for Undo."""
+        key = os.path.normcase(folder)
+        if not folder or not app.inside(key, [os.path.normcase(r) for r in app.state["roots"]]):
+            return dict(error="That folder is not in your library.", previous="")
+        if label and not any(label in SECTIONS[s] for s in RULED):
+            return dict(error="Unknown label.", previous="")
+        rules = dict(app.state.get("rules") or {})
+        same = [f for f in rules if os.path.normcase(f) == key]
+        previous = rules.pop(same[0]) if same else ""
+        if label:
+            rules[folder] = label
+        old = app.state
+        app.state = dict(old, rules=rules)
+        if not rules:
+            app.state.pop("rules")
+        try:
+            app.save()
+        except (OSError, ValueError):
+            app.state = old
+            return dict(error="Could not save changes. Check the folder and permissions.", previous="")
+        inside = os.path.join(key, "")
+        for fid, item in self.by_id.items():
+            if os.path.normcase(item["path"]).startswith(inside):
+                item.update(describe(fid, app.files[fid]))
+        self.sorted.clear()
+        self.course_epoch = getattr(self, "course_epoch", 0) + 1       # labels decide which videos are lessons
+        return dict(error="", previous=previous)
+
+    @Slot(str, result=str)
+    def folderRule(self, folder):
+        """The label a rule gives this exact folder, or ""."""
+        key = os.path.normcase(folder)
+        return next((v for f, v in (app.state.get("rules") or {}).items() if os.path.normcase(f) == key), "")
 
     # ------------------------------------------------------------ bookmarks and notes
 

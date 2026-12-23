@@ -118,7 +118,18 @@ ApplicationWindow {
         }
         shown = fids
     }
-    function notice(message) { toast.text = message; toast.open() }
+    function notice(message) { undoToast.close(); toast.text = message; toast.open() }
+    // A notice with Undo: undo() runs if the button is pressed before the notice goes away.
+    function noticeUndo(message, undo) { toast.close(); undoToast.text = message; undoToast.undo = undo; undoToast.open(); undoTimer.restart() }
+    function labelFolder(folder, label) {
+        let r = library.folderLabel(folder, label)
+        if (r.error) { notice(r.error); return }
+        afterRelabel()
+        let name = folder.split(/[\\/]/).pop() || folder
+        noticeUndo(label ? name+" is now "+label+". Files you labeled yourself keep their label." : name+" is labeled automatically again.",
+                   () => { library.folderLabel(folder, r.previous); afterRelabel() })
+    }
+    function afterRelabel() { reload() }
     property var shelves: []
     property var viewerRows: []
     property int pendingResume: 0
@@ -157,6 +168,9 @@ ApplicationWindow {
     readonly property bool courseDetail: page===1 && playlist.indexOf(":course:")===0
     readonly property bool courseGrid: page===1 && videoView==="courses" && !courseDetail
     property var courseCards: []
+    property string courseTopic: ""
+    readonly property var courseTopics: { let s=[]; for (let c of courseCards) for (let t of (c.topics||[])) if (!s.includes(t)) s.push(t); return s }
+    readonly property var shownCourses: courseTopic ? courseCards.filter(c => (c.topics||[]).includes(courseTopic)) : courseCards
     property var courseInfo: ({})
     function setVideoView(v) { videoView = v; playlist = ""; filter = ""; updateResults() }
     function openCourse(id) { if (page!==1) go(1); videoView = "courses"; playlist = ":course:" + id; updateResults() }
@@ -467,6 +481,23 @@ ApplicationWindow {
         }
     }
     ToolTip { id: toast; parent: Overlay.overlay; timeout: 4200; x:(win.width-width)/2; y:win.height-height-95 }
+    Popup {
+        id: undoToast; objectName: "undoToast"
+        parent: Overlay.overlay; x:(win.width-width)/2; y:win.height-height-95
+        property string text: ""
+        property var undo: null
+        padding: 10; closePolicy: Popup.CloseOnEscape
+        background: Rectangle { radius: 10; color: "#e6202836"; border.color: "#334054" }
+        contentItem: RowLayout {
+            spacing: 14
+            Label { text: undoToast.text; textFormat: Text.PlainText; Layout.maximumWidth: win.width*0.6; wrapMode: Text.Wrap }
+            ActionButton {
+                objectName: "undoButton"; text: "Undo"
+                onClicked: { let u = undoToast.undo; undoToast.undo = null; undoToast.close(); if (u) u() }
+            }
+        }
+        Timer { id: undoTimer; interval: 8000; onTriggered: { undoToast.undo = null; undoToast.close() } }
+    }
     Sidebar { id: side }
     ColumnLayout {
         anchors { left:side.right; right:parent.right; top:parent.top; bottom:dock.top; margins:compact?16:30 }
@@ -522,7 +553,7 @@ ApplicationWindow {
             visible:!homeRows
             IconBtn { visible:page===0 && homeAll; symbol:"\uE72B"; hint:"Back to Home"; onClicked:{homeAll=false; playlist=""; filter=""; updateResults()} }
             Label { Layout.fillWidth:true; elide:Text.ElideRight; text:page?names[page]:search.text?"Search results":playlist===":favorites"?"Favorites":sort.currentIndex===0?"Recently modified":sort.currentIndex===9?"Recently added":"All files"; font.pixelSize:compact?20:25; font.weight:600 }
-            Caption { text:musicGroups?groups.length+(musicView==="albums"?" albums":" artists"):courseGrid?courseCards.length+(courseCards.length===1?" course":" courses"):String(result.total) }
+            Caption { text:musicGroups?groups.length+(musicView==="albums"?" albums":" artists"):courseGrid?shownCourses.length+(shownCourses.length===1?" course":" courses"):String(result.total) }
             MenuChoice {
                 visible:!musicGroups && !musicDetail && !courseGrid && !courseDetail
                 implicitWidth:compact?114:164
@@ -554,8 +585,17 @@ ApplicationWindow {
                     }
                 }
                 ActionButton {
-                    objectName:"coursesChip"; visible:page===1; text:"\uE7BE   Courses"; highlighted:videoView==="courses"
-                    onClicked:setVideoView(videoView==="courses"?"files":"courses")
+                    objectName:"coursesChip"; visible:page===1; text:"\uE7BE   Courses"; highlighted:videoView==="courses" && !courseTopic
+                    onClicked:{ if (courseTopic && videoView==="courses") { courseTopic=""; return } courseTopic=""; setVideoView(videoView==="courses"?"files":"courses") }
+                }
+                Repeater {   // topic chips, from course and folder names
+                    model:page===1 && courseGrid?courseTopics:[]
+                    ActionButton {
+                        required property var modelData
+                        objectName:"topicChip"
+                        text:modelData; highlighted:courseTopic===modelData
+                        onClicked:courseTopic=courseTopic===modelData?"":modelData
+                    }
                 }
                 ActionButton {
                     visible:page!==2; text:"\u2665  Favorites"; highlighted:playlist===":favorites"
@@ -952,7 +992,7 @@ ApplicationWindow {
             visible:courseGrid
             Layout.fillWidth:true; Layout.fillHeight:true
             clip:true; boundsBehavior:Flickable.StopAtBounds; cacheBuffer:800
-            model:courseGrid?courseCards:[]
+            model:courseGrid?shownCourses:[]
             cellWidth:(width-1)/Math.max(1, Math.floor(width/(compact?240:300)))
             cellHeight:(cellWidth-14)*0.56+96
             ScrollBar.vertical:ScrollBar {}
@@ -993,7 +1033,7 @@ ApplicationWindow {
                 }
             }
             Caption {
-                anchors.centerIn:parent; visible:!courseCards.length; width:Math.min(parent.width-40, 560)
+                anchors.centerIn:parent; visible:!shownCourses.length; width:Math.min(parent.width-40, 560)
                 wrapMode:Text.Wrap; elide:Text.ElideNone; horizontalAlignment:Text.AlignHCenter
                 text:search.text?"No matching courses.":"No courses yet. Folders of lessons, such as Module 1 and Module 2, become courses. You can also right-click a video and choose Make this folder a course."
             }

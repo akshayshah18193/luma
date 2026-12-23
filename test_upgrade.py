@@ -1265,6 +1265,7 @@ def phase_5():
     assert moves == {r"D:\A\Old": r"D:\A\New"}, moves
     assert courses.rewrite(r"D:\A\Old\Sub", moves) == r"D:\A\New\Sub" and courses.rewrite(r"D:\A\Older", moves) == r"D:\A\Older"
     check_marks(lib, p5, found)
+    check_rules(lib, p5, found)
     lib.shutdown()
     check_marks_upgrade()
 
@@ -1344,6 +1345,75 @@ def check_marks(lib, p5, found):
     assert lib.editNote(note, "") and not lib.marks(moved["fid"])          # empty text deletes a note
     assert not lib.query("Videos", "scope", "", "", "", 0, 60)["rows"]
     print("Phase 5 marks OK: bookmarks and notes saved, searched, edited, deleted, exported, kept across renames")
+
+
+def check_rules(lib, p5, found):
+    """Folder label rules: deepest rule wins, a file's own label wins over rules, Undo, renames; topics."""
+    import json
+    import courses
+    def label(rel):
+        path = os.path.normcase(str(p5 / rel))
+        return next(i["label"] for i in lib.by_id.values() if os.path.normcase(i["path"]) == path)
+    def fid(rel):
+        path = os.path.normcase(str(p5 / rel))
+        return next(f for f, i in lib.by_id.items() if os.path.normcase(i["path"]) == path)
+    movies, learning = str(p5 / "Movies"), str(p5 / "Learning")
+    assert label("Movies/Film.mp4") == "Movies"
+    assert lib.folderLabel(movies, "Knowledge & Learning") == {"error": "", "previous": ""}
+    assert label("Movies/Film.mp4") == "Knowledge & Learning" and lib.folderRule(movies) == "Knowledge & Learning"
+    assert json.loads(app.config.read_text("utf8"))["rules"] == {movies: "Knowledge & Learning"}
+    assert lib.folderLabel(movies, "Movies")["previous"] == "Knowledge & Learning"       # Undo restores this
+    assert lib.folderLabel(movies, "")["previous"] == "Movies" and label("Movies/Film.mp4") == "Movies"
+    assert "rules" not in app.state and lib.folderRule(movies) == ""
+    assert lib.folderLabel("C:\\Elsewhere", "Movies")["error"] == "That folder is not in your library."
+    assert lib.folderLabel(movies, "Bogus")["error"] == "Unknown label." and "rules" not in app.state
+
+    # A file's own label beats a folder rule; the deepest rule wins; rules decide which folders are courses.
+    assert not lib.change("label", "Movies", fid("Learning/Rust basics/01 Intro.mp4"))
+    assert lib.folderLabel(learning, "Unsorted")["error"] == ""
+    assert lib.folderLabel(str(p5 / "Learning" / "Python 3"), "Knowledge & Learning")["error"] == ""
+    assert label("Learning/Rust basics/01 Intro.mp4") == "Movies"
+    assert label("Learning/Rust basics/02 Ownership.mp4") == "Unsorted"
+    assert label("Learning/Python 3/Module 1/Lesson 2.mp4") == "Knowledge & Learning"
+    names = {c["name"] for c in found()}
+    assert "Python 101" in names and "Rust basics" not in names, names
+    assert {c["name"] for c in lib.courses("")} == names, "the Courses view sees rule changes at once"
+    lib.folderLabel(str(p5 / "Learning" / "Python 3"), "")
+    lib.folderLabel(learning, "")
+    lib.change("label", "", fid("Learning/Rust basics/01 Intro.mp4"))
+    assert label("Learning/Rust basics/02 Ownership.mp4") == "Knowledge & Learning"
+
+    # A picture label on a video folder is kept but changes no video.
+    assert lib.folderLabel(movies, "Screenshots")["error"] == "" and label("Movies/Film.mp4") == "Movies"
+    lib.folderLabel(movies, "")
+
+    # Rules follow a folder rename.
+    lib.folderLabel(movies, "Knowledge & Learning")
+    os.rename(p5 / "Movies", p5 / "Films")
+    app.scan(app.state["roots"])
+    lib.refresh()
+    films = str(p5 / "Films")
+    assert app.state["rules"] == {films: "Knowledge & Learning"}, app.state.get("rules")
+    assert label("Films/Film.mp4") == "Knowledge & Learning"
+    lib.folderLabel(films, "")
+
+    # Topics come from course and folder names, with whole-word matching, and can be extended.
+    def topics(name, root="D:\\Courses\\x", extra=None):
+        return courses.topics_of({"name": name, "root": root}, extra)
+    assert topics("Python 101", str(p5 / "Learning" / "Python 3")) == ["Programming"]
+    assert topics("Agents with LLMs") == ["AI"] and topics("Maintaining a garden") == []
+    assert topics("Deep learning in PyTorch") == ["Machine learning"]
+    assert topics("C++ primer") == ["Programming"] and topics("Good habits") == []
+    assert topics("Nifty options strategies") == ["Finance", "NSE/BSE"]
+    assert topics("Week 1", "D:\\Courses\\AWS Solutions Architect") == ["Cloud"]
+    assert topics("Spanish") == [] and topics("Spanish", extra={"Languages": ["spanish"]}) == ["Languages"]
+    assert topics("Unity shaders", extra={"Game development": ["shaders"], "": ["x"], "Bad": "notalist"}) == ["Game development"]
+    card = next(c for c in lib.courses("") if c["name"] == "Python 101")
+    assert card["topics"] == ["Programming"], card
+    app.state["topics"] = {"Languages": ["spanish"]}
+    assert next(c for c in lib.courses("") if c["name"] == "Spanish")["topics"] == ["Languages"]
+    del app.state["topics"]
+    print("Phase 5 rules OK: folder labels, own labels win, deepest rule wins, Undo, renames; topics")
 
 
 def check_marks_upgrade():

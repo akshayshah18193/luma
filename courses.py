@@ -215,6 +215,49 @@ def rewrite(path, moves):
     return path
 
 
+# Topics come from course and folder names only; nothing is looked up online.
+# library.json `topics` {topic: [keywords]} adds keywords or new topics.
+TOPICS = {
+    "AI": ["ai", "artificial intelligence", "llm", "llms", "gpt", "chatgpt", "generative ai", "gen ai", "genai",
+           "prompt engineering", "langchain", "agents"],
+    "Machine learning": ["machine learning", "ml", "deep learning", "neural network", "neural networks", "pytorch",
+                         "tensorflow", "keras", "scikit-learn", "data science", "computer vision", "nlp"],
+    "Programming": ["programming", "coding", "python", "java", "javascript", "typescript", "rust", "golang", "go",
+                    "c++", "cpp", "c#", "kotlin", "swift", "react", "django", "flask", "node.js", "nodejs", "sql",
+                    "algorithms", "data structures", "web development"],
+    "Cloud": ["cloud", "aws", "azure", "gcp", "google cloud", "kubernetes", "docker", "devops", "terraform"],
+    "Game development": ["game development", "game dev", "gamedev", "unity", "unreal", "godot"],
+    "Quantum computing": ["quantum", "qiskit"],
+    "Finance": ["finance", "investing", "investment", "trading", "stocks", "stock market", "options", "accounting",
+                "valuation", "economics", "personal finance"],
+    "NSE/BSE": ["nse", "bse", "nifty", "sensex"],
+}
+_topics = [None, []]
+
+
+def topic_patterns(extra):
+    """[(topic, regex)] from TOPICS plus library.json `topics`, cached per extra table."""
+    key = repr(extra or {})
+    if _topics[0] != key:
+        table = {t: list(words) for t, words in TOPICS.items()}
+        for topic, words in (extra or {}).items():
+            if isinstance(topic, str) and topic.strip() and isinstance(words, list):
+                table.setdefault(topic.strip(), []).extend(w for w in words if isinstance(w, str) and w.strip())
+        _topics[0] = key
+        _topics[1] = [(topic, re.compile(r"(?<![\w+#])(?:" + "|".join(re.escape(w.strip().casefold()) for w in
+                                                                         sorted(words, key=len, reverse=True))
+                                         + r")(?![\w+#])"))
+                      for topic, words in table.items() if words]
+    return _topics[1]
+
+
+def topics_of(course, extra=None):
+    """Topics of a course from its name and the names of its folder and the folder above."""
+    parts = re.split(r"[\\/]", course["root"].rstrip("\\/"))[-2:]
+    text = " ".join([course["name"]] + parts).casefold().replace("_", " ").replace("-", " ")
+    return [topic for topic, pattern in topic_patterns(extra) if pattern.search(text)]
+
+
 def rewrite_folders(courses, rules, moves):
     """library.json `courses` and `rules` with folder paths following moves; None when nothing changed."""
     if not moves:

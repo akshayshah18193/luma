@@ -54,6 +54,21 @@ Menu {
             else { let c=library.courseOf(cardMenu.row.fid||""); if (c.id) openCourse(c.id); notice("Course made. Not a course undoes it.") }
         }
     }
+    Menu {
+        id:folderLabels; objectName:"folderLabelMenu"
+        title:"Label this folder"
+        enabled:cardMenu.row.section==="Videos" || cardMenu.row.section==="Pictures"
+        readonly property string current:enabled?library.folderRule(cardMenu.row.folder||""):""
+        Repeater {
+            model:folderLabels.enabled?(info.sections[cardMenu.row.section]||[]).concat(["Automatic"]):[]
+            MenuItem {
+                required property var modelData
+                text:modelData; checkable:true
+                checked:modelData==="Automatic"?!folderLabels.current:folderLabels.current===modelData
+                onTriggered:labelFolder(cardMenu.row.folder||"", modelData==="Automatic"?"":modelData)
+            }
+        }
+    }
     MenuSeparator {}
     MenuItem { text:"Show in File Explorer"; onTriggered:{let e=library.reveal(cardMenu.row.fid||""); if(e)notice(e)} }
     MenuItem { text:"Copy path"; onTriggered:{library.copy(cardMenu.row.path||""); notice("Path copied")} }
