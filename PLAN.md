@@ -12,7 +12,7 @@ Last updated: 2026-12-23. Phase 3 is built on branch `phase-3-durable`; phases 4
 | 2 | 0.7 | Live folders and a lighter app | Shipped |
 | 3 | 0.8 | Nothing gets lost: version control, file identity across renames, playlists and queue | Shipped: v0.8.0 on GitHub |
 | R | - | Git, GitHub and release pipeline: see RELEASE_PLAN.md | Pipeline live, v0.8.0 published; ruleset not applied yet |
-| 4 | 0.9 | Documents you can find: full-text search and better document viewers | In progress: steps 1 and 2 of 7 done |
+| 4 | 0.9 | Documents you can find: full-text search and better document viewers | In progress: steps 1 to 3 of 7 done |
 | 5 | 0.10 | Courses: lessons, progress, bookmarks and notes | Planned |
 | 6 | 0.11 | Polish: picture-in-picture, codec messages, more photo dates, artist pictures | Planned |
 | 7 | 0.12 | Storage insight: duplicates and space, report only | Planned |
@@ -91,8 +91,8 @@ Phases 1 and 2 are covered by `test_upgrade.py`, in the sections headed `# Phase
 | 0. CI readable without sign-in | Done | `ci.py` turns test failures into public error annotations; checks run on every branch push. Found the runner failure: the test job never built `luma_eq.dll`. Fixed. The same two commits sit alone on `fix/ci-test-job` for `main`. |
 | 1. `docread.py` readers | Done | All types in 4.2 plus `docfixtures.py`. test_upgrade phase 4 checks words, labels, order, notes, refusals, time limit, char cap, and that files are never held open or changed. |
 | 2. `textindex.py` and worker | Done | Wired into refresh, live changes and moves; progress line with Pause. Tests: read once, edit re-reads alone, moves kept, removals dropped, pause, deleted/damaged/newer text.db, budget. |
-| 3. Search | Next | |
-| 4. PDF viewer | | |
+| 3. Search | Done | Safe query building, content hits after name matches with where and snippet, incremental name search, `bench_text.py`. Budget decision below: content search runs on its own thread. UI test shows the snippet on a card. |
+| 4. PDF viewer | Next | |
 | 5. Office previews | | |
 | 6. Open with default app | Only if approved | |
 | 7. Docs, 0.9.0, Build | | |
@@ -101,6 +101,9 @@ Found while building steps 1 and 2 (also in the decisions log):
 - Loading a PDF by path keeps the file locked until the document object is destroyed, even after `close()`. The reader loads PDFs from memory instead, so a user can always rename a file Luma is reading. The viewer (step 4) holds the file only while it is open.
 - The offscreen Qt platform has no fonts, so `QPdfWriter` cannot make test PDFs with text. `docfixtures.pdf` writes PDFs by hand with the built-in Helvetica font (and an outline, for step 4).
 - A failed SQLite open leaves the handle open on Windows, which stopped a damaged text.db being set aside. Fixed.
+- **Budget decision (4.4), measured with `bench_text.py` on 5,000 generated documents plus 95,000 media records:** searching document text inline cost 232 ms at the median. Profiling showed 90% of that was a per-character accent fold in Python (replaced by a cached `str.translate` table: about 1 ms per 10,000 characters) and making snippets for all 200 hits (now only for shown rows). What remained was SQLite ranking common words, about 93 ms, which no query change removes. So content search runs on its own thread (`textindex.Searcher`, own read connection, only the latest request counts, snippets for the first 60 hits made there). Result: the window spends 0.1 ms at the median (p95 33 ms, the first keystroke's full name scan, same as 0.8); document matches arrive 46 ms later at the median (75 ms for a very common word, worst 590 ms). They are appended after the name matches rather than in a separate group: the snippet line marks them, and a group header in the grid was not worth the complexity.
+- Reading rate in the benchmark: 48 documents a second once tag reading is done. Document reading waits while tags and photo dates are read (by design); the benchmark's 95,000 fake media records made that wait 20 minutes, so it is now timed separately.
+- The window's card reuse (`syncRows`) did not refresh a card already on screen when only its snippet changed; found by the UI test and fixed.
 - A 3-minute accidental run against the real profile read 5,106 documents (about 28 per second; 1 unreadable) into a 30 MB text.db: 0.99 bytes per character, close to the estimate.
 
 ### 4.0 What was measured before planning

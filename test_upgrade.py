@@ -805,6 +805,8 @@ def check_text_index(folder, files):
     body = lib.texts.db.execute("select body from pages limit 1").fetchone()[0]
     assert isinstance(body, bytes), "page text is stored compressed"
 
+    check_text_search(lib, folder, read_all)
+
     # Nothing changed: nothing is read again, including the unreadable and skipped files.
     assert read_all(lib)["total"] == 0
     # One edited file is read again, alone.
@@ -886,6 +888,72 @@ def check_text_index(folder, files):
     worker.shutdown()
     small.close()
     print("Phase 4 index OK: read once, edits re-read alone, moves kept, removals dropped, pause, rebuild, budget")
+
+
+def check_text_search(lib, folder, read_all):
+    """The search box finds words inside documents, after name matches, with where and a safe snippet."""
+    import textindex
+
+    def search(term, section="Home", ext="", label=""):
+        """Like the window: name matches come at once; document matches when the search thread is done."""
+        result = lib.query(section, term, label, ext, "", 0, 200)
+        if result["pending"]:
+            ready = []
+            lib.contentReady.connect(lambda: ready.append(1))
+            wait(lambda: ready, "content search")
+            result = lib.query(section, term, label, ext, "", 0, 200)
+            assert not result["pending"]
+        rows = result["rows"]
+        assert all("snippet" in r and "where" in r for r in rows), "every row has the same keys"
+        return rows
+
+    def names(rows):
+        return [r["name"] for r in rows]
+
+    first = lib.query("Home", "zzperiwinkle", "", "", "", 0, 60)
+    assert first["pending"] and first["total"] == 0, "document matches never hold up the name matches"
+    rows = search("periwinkle")
+    assert names(rows) == ["wide.txt"] and "<b>periwinkle</b>" in rows[0]["snippet"] and rows[0]["where"] == ""
+    rows = search("pelic")                                     # typing: the last word is a prefix
+    assert names(rows) == ["deck.pptx"] and rows[0]["where"] == "Slide 2", rows
+    assert "<b>pelican</b>" in rows[0]["snippet"]
+    rows = search("zebra")
+    assert names(rows) == ["three.pdf"] and rows[0]["where"] == "p. 3"
+    rows = search("Northwind")
+    assert rows[0]["where"] == "Sheet: Budget"
+    rows = search("report")                                    # name first, and never listed twice
+    assert names(rows)[0] == "report.docx" and names(rows).count("report.docx") == 1
+    assert rows[0]["snippet"] == "", "name matches show their usual caption"
+    assert set(names(search("cafe"))) == {"notes.txt", "report.docx", "three.pdf", "menu.rtf"}
+    assert names(search("cafe", ext="pdf")) == ["three.pdf"]
+    assert names(search("periwinkle", section="Documents")) == ["wide.txt"]
+    assert search("periwinkle", section="Music") == []
+    assert names(search('"quiet albatross"')) == ["book.epub"] and search('"albatross quiet"') == []
+    for hostile in ('NEAR(cafe', 'cafe AND', '"', '*', 'col:umn', "') OR 1=1 --", "\\", "a" * 500):
+        search(hostile)                                        # never raises, whatever is typed
+    # Snippets are escaped: document text can never inject markup into the window.
+    (folder / "markup.txt").write_text("Watch <b>this</b> & <img src=x> quokka here", encoding="utf8")
+    app.scan(app.state["roots"])
+    lib.refresh()
+    read_all(lib)
+    rows = search("quokka")
+    assert "&lt;b&gt;this&lt;/b&gt; &amp; &lt;img" in rows[0]["snippet"] and "<img" not in rows[0]["snippet"]
+    (folder / "markup.txt").unlink()
+    app.scan(app.state["roots"])
+    lib.refresh()
+    read_all(lib)
+    # Incremental name search gives exactly what a full search gives.
+    for typed in ("t", "tx", "txt", "tx", "r", "re", "rep", "repo"):
+        quick = names(search(typed))
+        lib.last_search = None
+        assert quick == names(search(typed)), typed
+    # Helpers: accents fold one-to-one; snippets centre on the match.
+    assert textindex.fold("Crème Brûlée ÉCOLE") == "creme brulee ecole"
+    text = "word " * 300 + "the hidden needle is here " + "word " * 300
+    assert "<b>needle</b>" in textindex.snippet(text, textindex.parse("needle"))
+    assert textindex.parse('cafe "big deal" bud') == [(["cafe"], False), (["big", "deal"], False), (["bud"], True)]
+    assert textindex.fts_query(textindex.parse('x" OR "y')) == '"x" "OR" "y"*'
+    print("Phase 4 search OK: content hits after names, where labels, filters, safe queries and snippets")
 
 
 PHASES = {name[6:]: fn for name, fn in globals().items() if name.startswith("phase_") and callable(fn)}

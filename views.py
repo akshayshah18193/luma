@@ -7,6 +7,7 @@ from operator import itemgetter
 
 from PySide6.QtCore import Slot, QUrl, QAbstractListModel, QModelIndex, Qt, QByteArray
 
+import textindex
 from classify import natural
 
 FAVORITES = ":favorites"
@@ -113,10 +114,18 @@ class Views:
         return rows
 
     def decorate(self, rows, progress=None):
-        """Copies with per-viewer state. Every row has the same keys for QML models."""
+        """Copies with per-viewer state. Every row has the same keys for QML models, including where and
+        snippet, which are filled for documents that matched a search by their contents."""
         progress = self.activity.progress() if progress is None else progress
-        favs = self.favs
-        return [dict(i, fav=i["fid"] in favs, progress=progress.get(i["fid"], 0.0)) for i in rows]
+        favs, inside = self.favs, getattr(self, "inside", {})
+        out = []
+        for i in rows:
+            hit = inside.get(i["fid"])
+            if hit and hit[2] is None:                    # snippets are made only for rows that are shown
+                hit[2] = textindex.page_snippet(self.texts, hit[1], self.inside_text)
+            out.append(dict(i, fav=i["fid"] in favs, progress=progress.get(i["fid"], 0.0),
+                            where=hit[0] if hit else "", snippet=hit[2] if hit else ""))
+        return out
 
     @Slot(str, str, str, str, str, int, int, result='QVariantMap')
     def query(self, section, term, label, ext, playlist, order, limit):
@@ -139,15 +148,48 @@ class Views:
             rows = self.arranged(playlist)
             if section != "Home":
                 rows = [i for i in rows if i["section"] == section]
+        self.inside = {}
+        self.content_pending = False
         if term or folder or label or ext:
             find = self.find
-            rows = [i for i in rows if (not term or term in find.get(i["fid"], ""))
-                    and (not folder or folder == i["folder"])
-                    and (not label or i["label"] == label)
-                    and (not ext or i["ext"] == ext)]
+            # While typing, a longer search only narrows the previous one: filter its matches, not everything.
+            key = (id(rows), section, folder, label, ext)
+            last = getattr(self, "last_search", None)
+            if term and last and last[0] == key and last[1] is rows and term.startswith(last[2]):
+                pool = last[3]
+            else:
+                pool = rows
+            named = [i for i in pool if (not term or term in find.get(i["fid"], ""))
+                     and (not folder or folder == i["folder"])
+                     and (not label or i["label"] == label)
+                     and (not ext or i["ext"] == ext)]
+            self.last_search = (key, rows, term, named) if term else None
+            rows = named
+            if term and section in ("Home", "Documents") and not playlist:
+                rows = rows + self.inside_documents(term, section, label, ext, set(i["fid"] for i in rows))
         self.results = rows
         return dict(rows=self.decorate(rows[:limit]), total=len(rows),
-                    extensions=self.extensions[section])
+                    extensions=self.extensions[section], pending=self.content_pending)
+
+    def inside_documents(self, term, section, label, ext, shown):
+        """Documents that match only by their contents, best first, filtered like the name matches."""
+        hits = self.content_cache.get(term)
+        if hits is None:                                  # ask the search thread; the window asks again
+            if self.texts.ok:                             # when contentReady arrives
+                self.content_pending = True
+                self.searcher.ask(term)
+            return []
+        folder, by_id, out = self.folder, self.by_id, []
+        self.inside_text = term
+        for fid, where, pid, snippet in hits:
+            item = by_id.get(fid)
+            if (not item or fid in shown or (section != "Home" and item["section"] != section)
+                    or (folder and folder != item["folder"]) or (label and item["label"] != label)
+                    or (ext and item["ext"] != ext)):
+                continue
+            self.inside[fid] = [where, pid, snippet]
+            out.append(item)
+        return out
 
     @Slot(int, int, result='QVariantMap')
     def resultWindow(self, n, span):

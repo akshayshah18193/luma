@@ -112,7 +112,8 @@ ApplicationWindow {
             if (j !== i) { rowsModel.move(j, i, 1); fids.splice(i, 0, fids.splice(j, 1)[0]) }
             let old = rowsModel.get(i)
             if (old.label !== row.label || old.override !== row.override || old.size !== row.size
-                    || old.modified !== row.modified || old.fav !== row.fav || old.progress !== row.progress)
+                    || old.modified !== row.modified || old.fav !== row.fav || old.progress !== row.progress
+                    || old.snippet !== row.snippet || old.where !== row.where)
                 rowsModel.set(i, row)
         }
         shown = fids
@@ -213,6 +214,7 @@ ApplicationWindow {
         target: library
         function onMetaChanged() { metaInfo = library.metaStatus(); metaRefresh.restart() }
         function onTextProgress(info) { textInfo = info }
+        function onContentReady() { if (search.text) updateResults(true) }
     }
     Timer { id: metaRefresh; interval: 900; onTriggered: { updateResults(true); refreshShelves() } }
     function go(i) {
@@ -439,7 +441,7 @@ ApplicationWindow {
         RowLayout {
             Layout.fillWidth:true
             TextField {
-                id:search; implicitHeight:48; placeholderTextColor:muted
+                id:search; objectName:"searchField"; implicitHeight:48; placeholderTextColor:muted
                 Layout.fillWidth:true
                 placeholderText:page===0?"Search your entire library    /":"Search "+names[page].toLowerCase()+"    /"
                 onTextEdited: debounce.restart()
@@ -743,7 +745,12 @@ ApplicationWindow {
                             text:(musicDetail && detailInfo.kind==="album" && tile.modelData.track?tile.modelData.track+".   ":"")+tile.modelData.title
                             color:tile.modelData.fid===song.fid?mint:"#f5f7fa"
                         }
-                        Caption { width:parent.width; text:tile.kind===2?[tile.modelData.artist,tile.modelData.album].filter(x=>x).join("   ·   "):((sort.currentIndex===5)?tile.modelData.folder.split(/[\\/]/).pop():tile.modelData.label)+"   ·   "+(grid.listMode?sizeText(tile.modelData.size)+"   ·   ":"")+Qt.formatDate(new Date(tile.modelData.taken*1000),"dd MMM yyyy") }
+                        Label {   // a document found by its contents: where, and the words around the match
+                            objectName:"snippet"; visible:!!tile.modelData.snippet; width:parent.width
+                            textFormat:Text.StyledText; elide:Text.ElideRight; maximumLineCount:1; font.pixelSize:13; color:muted
+                            text:(tile.modelData.where?tile.modelData.where+"   ·   ":"")+(tile.modelData.snippet||"").replace(/<b>/g,"<b><font color='"+mint+"'>").replace(/<\/b>/g,"</font></b>")
+                        }
+                        Caption { visible:!tile.modelData.snippet; width:parent.width; text:tile.kind===2?[tile.modelData.artist,tile.modelData.album].filter(x=>x).join("   ·   "):((sort.currentIndex===5)?tile.modelData.folder.split(/[\\/]/).pop():tile.modelData.label)+"   ·   "+(grid.listMode?sizeText(tile.modelData.size)+"   ·   ":"")+Qt.formatDate(new Date(tile.modelData.taken*1000),"dd MMM yyyy") }
                     }
                 }
             }

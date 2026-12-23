@@ -50,6 +50,8 @@ class Library(QObject, Views, PlayQueue, Playlists):
     _applied = Signal(object)                # a live update finished on its worker thread
     filesMoved = Signal("QVariantMap")       # old fid -> new fid, after user data followed moved files
     textProgress = Signal("QVariantMap")     # document reading progress changed
+    contentReady = Signal()                  # documents matching the search by their contents arrived
+    _contentFound = Signal(str, object)      # from the search thread: text, hits
 
     def __init__(self):
         super().__init__()
@@ -121,6 +123,10 @@ class Library(QObject, Views, PlayQueue, Playlists):
         self.text_pulse.setInterval(1000)
         self.text_pulse.timeout.connect(self.pulse_text)
         self.text_pulse.start()
+        self.content_cache = {}              # search text -> hits from the search thread
+        self.content_version = self.texts.version
+        self.searcher = textindex.Searcher(self.texts, self._contentFound.emit)
+        self._contentFound.connect(self.content_found)
 
     def setup(self, engine):
         engine.rootContext().setContextProperty("library", self)
@@ -369,12 +375,24 @@ class Library(QObject, Views, PlayQueue, Playlists):
     def pulse_text(self):
         """Once a second: hold reading while a scan, tag reading or a video needs the machine, and tell the
         window when progress changed."""
-        video = bool(self.window and self.window.property("videoOpen"))
+        try:
+            video = bool(self.window and self.window.property("videoOpen"))
+        except RuntimeError:                 # the window was closed; the library may outlive it
+            self.window, video = None, False
         self.text_reader.hold(self.text_paused or video or app.status.get("busy") or self.reader.busy)
+        if self.texts.version != self.content_version:   # new text: cached search results are stale
+            self.content_version = self.texts.version
+            self.content_cache.clear()
         info = self.textStatus()
         if info != self.text_shown:
             self.text_shown = info
             self.textProgress.emit(info)
+
+    def content_found(self, text, hits):
+        if len(self.content_cache) > 16:
+            self.content_cache.clear()
+        self.content_cache[text] = hits
+        self.contentReady.emit()
 
     @Slot(result='QVariantMap')
     def textStatus(self):
@@ -606,6 +624,7 @@ class Library(QObject, Views, PlayQueue, Playlists):
         self.text_delay.stop()
         self.text_pulse.stop()
         self.text_reader.shutdown()
+        self.searcher.shutdown()
         self.texts.close()
         for w in self.watchers.values():
             w.stop()

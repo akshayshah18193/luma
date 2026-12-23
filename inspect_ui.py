@@ -259,6 +259,25 @@ grab("pdf")
 assert w.findChild(QObject,"pdf").property("pageCount")==1
 viewer.close()
 QTest.qWait(300)
+# Search inside documents: a card found by its contents shows the words around the match.
+lib.queue_documents()
+wait_until(lambda: not lib.text_reader.busy)
+w.go(0)
+field=w.findChild(QObject,"searchField")
+field.setProperty("text","content")
+w.updateResults(False)
+wait_until(lambda: [r["name"] for r in lib.results]==["Project notes.txt"])   # arrives from the search thread
+QTest.qWait(300)
+def items_named(item, name):
+    for child in item.childItems():
+        if child.objectName()==name:
+            yield child
+        yield from items_named(child, name)
+lines=[o for o in items_named(w.contentItem(),"snippet") if o.property("visible")]
+assert lines and "<b>" in lines[0].property("text") and "content" in lines[0].property("text").lower(), [o.property("text") for o in lines]
+grab("search_inside")
+field.setProperty("text","")
+w.updateResults(False)
 w.resize(690,580)
 w.go(1)
 grab("narrow")

@@ -7,10 +7,13 @@ docs   one row per document read, valid while its size and modified time match t
        file changes.
 pages  one row per page (PDF page, slide, sheet, chapter or about 10,000 characters), zlib-compressed.
 words  contentless FTS5 over pages; rowid = pages.id. Accents are ignored (remove_diacritics 2)."""
+import html
 import os
+import re
 import sqlite3
 import threading
 import time
+import unicodedata
 import zlib
 
 import docread
@@ -38,6 +41,7 @@ class TextIndex:
         self.budget = budget
         self.lock = threading.Lock()         # guards known and serialises writes from both threads
         self.known = {}                      # fid -> (size, modified, state)
+        self.version = 0                     # changes whenever the indexed text changes
         self.db = None
         self.problem = ""
         try:
@@ -112,6 +116,7 @@ class TextIndex:
                 db.execute("insert or replace into docs values (?, ?, ?, ?, ?, ?, ?)",
                            (fid, size, modified, state, len(pages), chars, int(time.time())))
             self.known[fid] = (size, modified, state)
+            self.version += 1
 
     @staticmethod
     def _drop(db, fids):
@@ -132,6 +137,7 @@ class TextIndex:
                 return
             for f in fids:
                 self.known.pop(f, None)
+            self.version += 1
 
     def rekey(self, moved):
         """Text follows files that moved, {old fid: new fid}, so they are not read again."""
@@ -149,6 +155,7 @@ class TextIndex:
                 return
             values = {old: self.known.pop(old) for old in moved}
             self.known.update((new, values[old]) for old, new in moved.items())
+            self.version += 1
 
     def close(self):
         if self.db:
@@ -313,3 +320,176 @@ class Worker:
                     db.execute("insert into words(words, rank) values ('merge', 50)")
             if db.total_changes - before < 2:
                 break
+
+
+# ---- search ---------------------------------------------------------------------------------------------
+
+WORD = re.compile(r"\w+", re.UNICODE)
+MAX_TERMS = 8
+
+
+def parse(text, typing=True):
+    """The user's text as a list of (words, prefix) terms: a quoted phrase is one term of several words;
+    with typing, the last bare word is matched as a prefix. FTS operators are never passed through."""
+    terms = []
+    for m in re.finditer(r'"([^"]*)"?|(\S+)', text):
+        phrase, bare = m.group(1), m.group(2)
+        words = WORD.findall(phrase if phrase is not None else bare)
+        if words:
+            terms.append((words, False))
+    if typing and terms and not text.endswith((" ", '"')) and len(terms[-1][0]) == 1:
+        terms[-1] = (terms[-1][0], True)
+    return terms[:MAX_TERMS]
+
+
+def fts_query(terms):
+    out = []
+    for words, prefix in terms:
+        quoted = '"' + " ".join(w.replace('"', "") for w in words) + '"'
+        out.append(quoted + ("*" if prefix else ""))
+    return " ".join(out)
+
+
+class Folds(dict):
+    """Character code -> its folded character, worked out once per character and cached."""
+
+    def __missing__(self, code):
+        ch = chr(code)
+        base = "".join(c for c in unicodedata.normalize("NFKD", ch) if not unicodedata.combining(c)).casefold()
+        value = self[code] = base[:1] or ch
+        return value
+
+
+FOLDS = Folds()
+
+
+def fold(text):
+    """Casefolded, accents removed, one character out for each character in, so positions line up."""
+    return text.lower() if text.isascii() else text.translate(FOLDS)
+
+
+def snippet(text, terms, width=150):
+    """A short excerpt around the first match, as safe rich text with the matched words in bold."""
+    folded = fold(text)
+    patterns = []
+    for words, prefix in terms:
+        body = r"\W+".join(re.escape(fold(w)) for w in words)
+        patterns.append(r"(?<!\w)" + body + (r"\w*" if prefix else r"(?!\w)"))
+    if not patterns:
+        return ""
+    finder = re.compile("|".join(patterns))
+    first = finder.search(folded)
+    start = 0 if not first else max(0, first.start() - width // 3)
+    if start:
+        space = text.find(" ", start, start + 20)
+        start = space + 1 if space >= 0 else start
+    end = min(len(text), start + width)
+    if end < len(text):
+        space = text.rfind(" ", start + width // 2, end)
+        end = space if space > 0 else end
+    parts, last = [], start
+    for m in finder.finditer(folded, start, end):
+        parts.append(html.escape(text[last:m.start()]))
+        parts.append("<b>" + html.escape(text[m.start():m.end()]) + "</b>")
+        last = m.end()
+    parts.append(html.escape(text[last:end]))
+    body = re.sub(r"\s+", " ", "".join(parts)).strip()
+    return ("…" if start else "") + body + ("…" if end < len(text) else "")
+
+
+def search(index, text, limit=200, typing=True, db=None):
+    """Documents whose text matches, best first: [(fid, where, page id)]. One hit per document, from its
+    best page. Snippets are made separately (page_snippet), only for hits that are shown. Uses the window's
+    connection unless db is given; never raises (a broken index just finds nothing)."""
+    terms = parse(text, typing)
+    db = db or index.db
+    if not db or not terms or sum(len(w) for words, _ in terms for w in words) < 2:
+        return []
+    try:
+        rows = db.execute("select rowid from words where words match ? order by rank limit ?",
+                                (fts_query(terms), limit * 4)).fetchall()
+        if not rows:
+            return []
+        ids = [r[0] for r in rows]
+        found = {}
+        for chunk in range(0, len(ids), 500):
+            part = ids[chunk:chunk + 500]
+            for pid, fid, label in db.execute(
+                    f"select id, fid, label from pages where id in ({','.join('?' * len(part))})", part):
+                found[pid] = (fid, label)
+        hits, seen = [], set()
+        for pid in ids:
+            page = found.get(pid)
+            if not page or page[0] in seen:
+                continue
+            seen.add(page[0])
+            hits.append((page[0], page[1], pid))
+            if len(hits) >= limit:
+                break
+        return hits
+    except sqlite3.Error:
+        return []
+
+
+def page_snippet(index, pid, text, db=None):
+    """The snippet for one hit of search(index, text)."""
+    try:
+        row = (db or index.db).execute("select body from pages where id=?", (pid,)).fetchone()
+        return snippet(zlib.decompress(row[0]).decode("utf8", "replace"), parse(text)) if row else ""
+    except (sqlite3.Error, zlib.error, AttributeError):
+        return ""
+
+
+class Searcher:
+    """Searches document text on its own thread, so typing never waits for it. Only the latest request
+    counts: older ones still waiting are dropped. deliver(text, hits) is called from the thread with
+    hits = [(fid, where, page id, snippet or None)]; the first SNIPPETS hits come with their snippets."""
+    SNIPPETS = 60
+
+    def __init__(self, index, deliver):
+        self.index, self.deliver = index, deliver
+        self.wanted = None
+        self.lock = threading.Lock()
+        self.wake = threading.Event()
+        self.stop = threading.Event()
+        self.thread = None
+
+    def ask(self, text):
+        with self.lock:
+            self.wanted = text
+        if not (self.thread and self.thread.is_alive()):
+            self.stop.clear()
+            self.thread = threading.Thread(target=self._run, name="text-search", daemon=True)
+            self.thread.start()
+        self.wake.set()
+
+    def shutdown(self):
+        self.stop.set()
+        self.wake.set()
+        if self.thread:
+            self.thread.join(timeout=5)
+
+    def _run(self):
+        try:
+            db = connect(self.index.path)
+        except sqlite3.Error:
+            return
+        try:
+            while not self.stop.is_set():
+                self.wake.wait(5.0)
+                self.wake.clear()
+                with self.lock:
+                    text, self.wanted = self.wanted, None
+                if text is None:
+                    continue
+                hits = search(self.index, text, db=db)
+                out = []
+                for n, (fid, where, pid) in enumerate(hits):
+                    if n % 10 == 0 and self.wanted is not None:
+                        break                        # a newer request is waiting: this one is stale
+                    out.append((fid, where, pid, page_snippet(self.index, pid, text, db) if n < self.SNIPPETS else None))
+                else:
+                    if not self.stop.is_set():
+                        self.deliver(text, out)
+        finally:
+            db.close()
