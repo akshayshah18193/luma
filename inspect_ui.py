@@ -45,7 +45,6 @@ vid=first("Videos")
 assert vid["label"]=="Knowledge & Learning"
 assert not lib.change("label","Movies",vid["fid"])
 assert not lib.change("create","Mix",first("Music")["fid"])
-assert lib.preview(first("Documents")["fid"])=="Test content"
 assert not lib.change("scan")
 wait_scan()
 lib.refresh()
@@ -353,6 +352,66 @@ assert lines and "<b>" in lines[0].property("text") and "content" in lines[0].pr
 grab("search_inside")
 field.setProperty("text","")
 w.updateResults(False)
+# Office previews: prepared off the window thread; a sheet grid with tabs, slide cards, headings and tables.
+for name, writer in (("Budget.xlsx", docfixtures.xlsx), ("Deck.pptx", docfixtures.pptx), ("Report.docx", docfixtures.docx)):
+    writer(root/name)
+assert not lib.change("scan")
+wait_scan()
+w.reload()
+w.go(4)
+def open_preview(name):
+    open_doc(name)
+    wait_until(lambda: w.findChild(QObject,"docPreview") is not None)
+    view=w.findChild(QObject,"docPreview")
+    wait_until(lambda: view.property("kind") not in ("", "opening"))
+    QTest.qWait(300)
+    return view
+view=open_preview("Budget.xlsx")
+assert view.property("kind")=="sheets", view.property("kind")
+assert w.findChild(QObject,"sheetTabs").property("count")==2
+assert w.findChild(QObject,"sheetGrid").property("count")==4      # rows 1, 2, an empty 3 and the date in 4
+grab("sheet")
+viewer.close()
+QTest.qWait(300)
+assert w.findChild(QObject,"docPreview") is None
+view=open_preview("Deck.pptx")
+assert view.property("kind")=="slides" and w.findChild(QObject,"previewSlides").property("count")==3
+notes=[o.property("text") for o in items_named(w.contentItem(),"slideNotes") if o.property("visible")]
+assert any("tangerine" in n for n in notes), notes
+grab("slides")
+viewer.close()
+QTest.qWait(300)
+view=open_preview("Report.docx")
+assert view.property("kind")=="flow"
+heads=[o.property("text") for o in items_named(w.contentItem(),"previewHeading")]
+assert "Quarterly report" in heads and "Outlook nightjar" in heads, heads
+assert list(items_named(w.contentItem(),"previewTable"))
+grab("document_flow")
+viewer.close()
+QTest.qWait(300)
+# Opened from a search hit on the second sheet, the preview shows that sheet.
+lib.queue_documents()
+wait_until(lambda: not lib.text_reader.busy)
+w.go(0)
+field.setProperty("text","zucchini")
+w.updateResults(False)
+wait_until(lambda: [r["name"] for r in lib.results]==["Budget.xlsx"])
+QTest.qWait(200)
+w.openAt(0)
+wait_until(lambda: w.findChild(QObject,"docPreview") is not None)
+view=w.findChild(QObject,"docPreview")
+wait_until(lambda: view.property("kind")=="sheets")
+QTest.qWait(200)
+assert view.property("sheetIndex")==1
+viewer.close()
+QTest.qWait(300)
+field.setProperty("text","")
+w.updateResults(False)
+for name in ("Budget.xlsx", "Deck.pptx", "Report.docx"):
+    (root/name).unlink()                     # previews never hold the file
+assert not lib.change("scan")
+wait_scan()
+w.reload()
 w.resize(690,580)
 w.go(1)
 grab("narrow")

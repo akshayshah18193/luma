@@ -51,6 +51,8 @@ class Library(QObject, Views, PlayQueue, Playlists):
     filesMoved = Signal("QVariantMap")       # old fid -> new fid, after user data followed moved files
     textProgress = Signal("QVariantMap")     # document reading progress changed
     contentReady = Signal()                  # documents matching the search by their contents arrived
+    previewReady = Signal(str, "QVariantMap")   # fid, what docread.preview found
+    _previewDone = Signal(str, object)
     _contentFound = Signal(str, object)      # from the search thread: text, hits
 
     def __init__(self):
@@ -127,6 +129,9 @@ class Library(QObject, Views, PlayQueue, Playlists):
         self.content_version = self.texts.version
         self.searcher = textindex.Searcher(self.texts, self._contentFound.emit)
         self._contentFound.connect(self.content_found)
+        self.previews = {}                   # fid -> (size, modified, preview), the last few opened
+        self.preview_wanted = ""
+        self._previewDone.connect(self.preview_done)
 
     def setup(self, engine):
         engine.rootContext().setContextProperty("library", self)
@@ -758,16 +763,37 @@ class Library(QObject, Views, PlayQueue, Playlists):
         except (KeyError, OSError, ValueError, RuntimeError):
             return QUrl()
 
-    @Slot(str, result=str)
-    def preview(self, fid):
+    @Slot(str)
+    def requestPreview(self, fid):
+        """Prepare a document's preview on its own thread; previewReady brings it. The window never waits."""
         self.text_reader.first(fid)
+        self.preview_wanted = fid
         try:
             p = app.checked_path(fid)
-            if p.suffix.lower() in ".txt .md .csv .json .log .docx .xlsx .pptx".split():
-                return app.preview(p, p.suffix[1:].lower()) or "No readable text."
-        except Exception:
-            pass
-        return "Preview unavailable. Copy the path to open this file in a trusted application."
+            st = p.stat()
+        except (KeyError, OSError, ValueError, RuntimeError):
+            QTimer.singleShot(0, lambda: self.previewReady.emit(fid, {
+                "kind": "error", "note": "This file is not available. Its drive may be disconnected."}))
+            return
+        cached = self.previews.get(fid)
+        if cached and cached[:2] == (st.st_size, st.st_mtime_ns):
+            QTimer.singleShot(0, lambda: self.previewReady.emit(fid, cached[2]))
+            return
+
+        def work():
+            try:
+                out = docread.preview(p)
+            except Exception:                      # never let a bad file take a thread's error to the window
+                out = {"kind": "error", "note": "This file could not be read."}
+            self._previewDone.emit(fid, (st.st_size, st.st_mtime_ns, out))
+        threading.Thread(target=work, name="preview", daemon=True).start()
+
+    def preview_done(self, fid, result):
+        self.previews[fid] = result
+        while len(self.previews) > 6:
+            self.previews.pop(next(iter(self.previews)))
+        if fid == self.preview_wanted:
+            self.previewReady.emit(fid, result[2])
 
     @Slot(str)
     def copy(self, text):

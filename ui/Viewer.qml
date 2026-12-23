@@ -230,9 +230,14 @@ Panel {
                 visible:(photo.visible && photo.status===Image.Error) || (screen.visible && video.error!==MediaPlayer.NoError) || (file.ext==="pdf" && !!pdfLoader.item && pdfLoader.item.document.status===PdfDocument.Error)
                 text:"Unsupported or unreadable file. Copy its path to open locally."
             }
-            ScrollView {
-                anchors.fill:parent; visible:file.section==="Documents" && file.ext!=="pdf"
-                TextArea { readOnly:true; textFormat:TextEdit.PlainText; wrapMode:TextEdit.Wrap; text:file.section==="Documents" && file.ext!=="pdf"?library.preview(file.fid):"" }
+            Loader {
+                id:docLoader; anchors.fill:parent
+                active:viewer.visible && file.section==="Documents" && file.ext!=="pdf"
+                sourceComponent:DocPreview {
+                    objectName:"docPreview"
+                    fid:file.section==="Documents" && file.ext!=="pdf"?(file.fid||""):""
+                    hitWhere:file.snippet?(file.where||""):""
+                }
             }
             ColumnLayout {
                 anchors.centerIn:parent; visible:file.section==="Music"; spacing:16

@@ -31,9 +31,12 @@ def rels(*items):
 def docx(path, paragraphs=("Quarterly report", "The café budget grew by twelve percent."), table=("Alpha", "Beta")):
     body = '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>' + paragraphs[0] + '</w:t></w:r></w:p>'
     body += "".join(f'<w:p><w:r><w:t xml:space="preserve">{p}</w:t></w:r></w:p>' for p in paragraphs[1:])
+    # A heading whose style id is in another language: styles.xml names it "heading 2".
+    body += '<w:p><w:pPr><w:pStyle w:val="Berschrift2"/></w:pPr><w:r><w:t>Outlook nightjar</w:t></w:r></w:p>'
     body += "<w:tbl><w:tr>" + "".join(f"<w:tc><w:p><w:r><w:t>{c}</w:t></w:r></w:p></w:tc>" for c in table) + "</w:tr></w:tbl>"
     zipped(path, {"[Content_Types].xml": "<Types/>",
                   "word/document.xml": f'<?xml version="1.0"?><w:document {WORD}><w:body>{body}</w:body></w:document>',
+                  "word/styles.xml": f'<w:styles {WORD}><w:style w:styleId="Berschrift2"><w:name w:val="heading 2"/></w:style></w:styles>',
                   "word/footnotes.xml": f'<w:footnotes {WORD}><w:footnote><w:p><w:r><w:t>Footnote marmalade</w:t></w:r></w:p></w:footnote></w:footnotes>'})
 
 
@@ -51,6 +54,8 @@ def xlsx(path):
                 out += f'<c r="{col}{n}"><f>SUM(1,2)</f><v>{v}</v></c>'
         return f'<row r="{n}">{out}</row>'
     budget = f'<worksheet {SHEET}><sheetData>{row(1, ("s", 0), ("s", 1))}{row(2, ("s", 2), ("n", 4200))}</sheetData></worksheet>'
+    # A date in C4, after an empty row and two empty columns; style 1 is date format 14.
+    budget = budget.replace("</sheetData>", '<row r="4"><c r="C4" s="1"><v>46023</v></c></row></sheetData>')
     notes = f'<worksheet {SHEET}><sheetData>{row(1, ("i", "Inline zucchini"), ("s", 3))}</sheetData></worksheet>'
     zipped(path, {"[Content_Types].xml": "<Types/>",
                   "xl/workbook.xml": f'<workbook {SHEET} {REL}><sheets><sheet name="Budget" sheetId="1" r:id="rId1"/>'
@@ -58,12 +63,14 @@ def xlsx(path):
                   "xl/_rels/workbook.xml.rels": rels(("rId1", "worksheet", "worksheets/sheet2.xml"),
                                                      ("rId2", "worksheet", "worksheets/sheet1.xml")),
                   "xl/worksheets/sheet2.xml": budget, "xl/worksheets/sheet1.xml": notes,
+                  "xl/styles.xml": f'<styleSheet {SHEET}><cellXfs><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>',
                   "xl/sharedStrings.xml": f"<sst {SHEET}>{sst}</sst>"})
 
 
 def pptx(path, titles=("Welcome aboard", "Roadmap pelican", "Questions")):
-    def slide(text):
-        return f'<p:sld {PRES} {DRAW}><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'
+    def slide(text, kind="title"):
+        ph = f'<p:nvSpPr><p:nvPr><p:ph type="{kind}"/></p:nvPr></p:nvSpPr>'
+        return f'<p:sld {PRES} {DRAW}><p:cSld><p:spTree><p:sp>{ph}<p:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'
     # Slide files are numbered against display order, to prove presentation.xml decides the order.
     members = {"[Content_Types].xml": "<Types/>",
                "ppt/presentation.xml": f'<p:presentation {PRES} {REL}><p:sldIdLst>'
@@ -73,7 +80,7 @@ def pptx(path, titles=("Welcome aboard", "Roadmap pelican", "Questions")):
     for i, title in enumerate(titles, 1):
         members[f"ppt/slides/slide{4 - i}.xml"] = slide(title)
     members["ppt/slides/_rels/slide2.xml.rels"] = rels(("rId9", "notesSlide", "../notesSlides/notesSlide1.xml"))
-    members["ppt/notesSlides/notesSlide1.xml"] = slide("Speaker reminder tangerine")
+    members["ppt/notesSlides/notesSlide1.xml"] = slide("Speaker reminder tangerine", "body")
     zipped(path, members)
 
 

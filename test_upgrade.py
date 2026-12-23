@@ -760,11 +760,66 @@ def phase_4():
     assert sum(len(t) for _, t in docread.extract(big)) <= docread.MAX_CHARS
 
     print("Phase 4 readers OK:", len(expected), "types read, refusals clean, files never held")
+    check_previews(folder, files)
     check_text_index(folder, files)
     before.pop("notes.txt")                                  # the test edits this one itself
     after = {n: hashlib.sha256(p.read_bytes()).hexdigest() for n, p in files.items() if n in before}
     assert before == after, "documents are never changed"
     check_reading_places()
+
+
+def check_previews(folder, files):
+    """docread.preview: the structure the viewer draws, with the same refusals and limits as extract."""
+    import docfixtures
+    import docread
+    p = docread.preview
+    doc = p(files["report.docx"])
+    assert doc["kind"] == "flow" and doc["note"] == ""
+    assert doc["blocks"][0] == {"t": "h", "level": 1, "text": "Quarterly report"}
+    assert {"t": "h", "level": 2, "text": "Outlook nightjar"} in doc["blocks"]      # style named in styles.xml
+    assert {"t": "table", "rows": [["Alpha", "Beta"]]} in doc["blocks"]
+    assert any(b["t"] == "p" and "café" in b["text"] for b in doc["blocks"])
+    book = p(files["book.epub"])
+    assert [b["text"] for b in book["blocks"] if b["t"] == "h"] == ["Chapter one", "Chapter two"]
+    assert p(files["garden.odt"])["blocks"][0] == {"t": "h", "level": 1, "text": "Garden plan"}
+    assert p(files["menu.rtf"])["kind"] == "flow"
+
+    budget = p(files["budget.xlsx"])
+    assert [s["name"] for s in budget["sheets"]] == ["Budget", "Notes"]          # workbook order
+    rows = budget["sheets"][0]["rows"]
+    assert rows[1][:2] == ["Northwind", "4200"] and rows[3] == ["", "", "2026-01-01"], rows   # cell places, dates
+    assert budget["sheets"][0]["widths"] == [9, 7, 10]
+    assert p(files["stock.ods"])["sheets"][0]["rows"] == [["Walnut"]]
+    table = p(files["table.csv"])["sheets"][0]
+    assert table["rows"] == [["name", "amount"], ["kumquat", "3"]] and not table["more"]
+
+    deck = p(files["deck.pptx"])["slides"]
+    assert [s["title"] for s in deck] == ["Welcome aboard", "Roadmap pelican", "Questions"]   # presentation order
+    assert deck[1]["notes"] == "Speaker reminder tangerine" and deck[0]["notes"] == ""
+    talk = p(files["talk.odp"])["slides"]
+    assert talk[1]["body"] == ["Closing harbor"] and talk[1]["notes"] == "Remember the ferry"
+
+    old = p(files["minutes.doc"])
+    assert old["kind"] == "text" and "orchard" in old["text"] and old["note"].startswith("Old Office format")
+    assert p(files["readme.md"])["text"].startswith("# Heading")
+    for name, words in (("random.docx", "damaged"), ("bomb.docx", "archive too large"),
+                        ("entity.xlsx", "DOCTYPE"), ("empty.txt", "empty"), ("huge.txt", "Too big"),
+                        ("script.js", "No preview")):
+        out = p(files[name])
+        assert out["kind"] == "error" and words in out["note"], (name, out)
+
+    # Limits: rows, columns, slides and blocks are capped and say so.
+    big = folder / "big.csv"
+    big.write_text("\n".join(",".join(f"r{r}c{c}" for c in range(60)) for r in range(300)), encoding="utf8")
+    grid = p(big)["sheets"][0]
+    assert len(grid["rows"]) == docread.SHEET_ROWS and len(grid["rows"][0]) == docread.SHEET_COLS and grid["more"]
+    long_doc = folder / "long.docx"
+    docfixtures.docx(long_doc, paragraphs=("Long",) + tuple(f"Line {i}" for i in range(docread.MAX_BLOCKS + 50)))
+    flow = p(long_doc)
+    assert len(flow["blocks"]) == docread.MAX_BLOCKS and flow["note"]
+    big.unlink()
+    long_doc.unlink()
+    print("Phase 4 previews OK: headings, tables, sheets with dates, slides with notes, refusals and limits")
 
 
 def check_reading_places():
