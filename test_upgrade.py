@@ -683,6 +683,87 @@ def phase_3():
     assert moved_bytes == {originals[music / "a.mp3"], originals[videos / "film.mp4"]}
 
 
+def phase_4():
+    """Documents you can find: text readers for every searchable type, safe on broken and hostile files."""
+    import hashlib
+    import docfixtures
+    import docread
+    folder = use_profile("Phase4") / "docs"
+    files = docfixtures.make_all(folder)
+    before = {n: hashlib.sha256(p.read_bytes()).hexdigest() for n, p in files.items() if n != "huge.txt"}
+
+    def text(name):
+        return "\n".join(t for _, t in docread.extract(files[name]))
+
+    def labels(name):
+        return [label for label, _ in docread.extract(files[name])]
+
+    expected = {"notes.txt": "café and a résumé", "wide.txt": "periwinkle", "legacy.txt": "crème brûlée",
+                "readme.md": "mongoose", "table.csv": "kumquat", "report.docx": "café budget grew",
+                "budget.xlsx": "Northwind\t4200", "deck.pptx": "Roadmap pelican", "garden.odt": "Plant basil\tand",
+                "stock.ods": "Walnut\t17", "talk.odp": "Remember the ferry", "menu.rtf": "Café menu",
+                "book.epub": "The fox & the hedgehog.", "three.pdf": "Second page café",
+                "minutes.doc": "Legacy minutes about the orchard"}
+    for name, words in expected.items():
+        assert words in text(name), (name, text(name)[:300])
+
+    # Structure: headings, tables, footnotes, sheets by workbook order, slides by presentation order, notes.
+    assert "Alpha\nBeta" in text("report.docx") and "Footnote marmalade" in text("report.docx")
+    assert labels("budget.xlsx") == ["Sheet: Budget", "Sheet: Notes"], labels("budget.xlsx")
+    assert "Inline zucchini" in text("budget.xlsx") and "SUM" not in text("budget.xlsx"), "formulas are never shown"
+    assert labels("deck.pptx") == ["Slide 1", "Slide 2", "Slide 3"]
+    assert docread.extract(files["deck.pptx"])[1][1].endswith("Notes: Speaker reminder tangerine")
+    assert labels("three.pdf") == ["p. 1", "p. 2", "p. 3"] and labels("stock.ods") == ["Sheet: Stock"]
+    assert text("stock.ods").count("Walnut") == 1, "repeated empty cells and rows are not multiplied"
+    assert labels("talk.odp") == ["Slide 1", "Slide 2"]
+    assert "Eight bit budget memo" in text("minutes.doc")
+    assert text("book.epub").index("fox") < text("book.epub").index("albatross"), "spine order"
+    assert "hidden()" not in text("book.epub") and "color:red" not in text("book.epub")
+    rtf = text("menu.rtf")
+    assert "€ prices" in rtf and "Naïve owl {braces}" in rtf and "visible link" in rtf, rtf
+    for hidden in ("Arial", "Hidden writer", "Secret title", "HYPERLINK", "89504e47"):
+        assert hidden not in rtf, (hidden, rtf)
+    assert text("garden.odt").startswith("Garden plan\nPlant basil")
+    pages = docread.extract(files["long.txt"])
+    assert len(pages) >= 2 and pages[-1][1].endswith("needle at the end"), "long text is split into pages"
+    assert all(len(t) <= docread.PAGE_CHARS for _, t in pages)
+
+    # Refusals: each is a quick, clean failure that the index remembers.
+    for name, kind in (("locked.pdf", docread.Unreadable), ("random.docx", docread.Unreadable),
+                       ("bomb.docx", docread.Unreadable), ("entity.xlsx", docread.Unreadable),
+                       ("huge.txt", docread.Skipped), ("script.js", docread.Skipped)):
+        started = time.monotonic()
+        try:
+            docread.extract(files[name])
+        except kind:
+            pass
+        else:
+            raise AssertionError(f"{name} should raise {kind.__name__}")
+        assert time.monotonic() - started < 5, name
+    assert docread.extract(files["empty.txt"]) == []
+    try:
+        docread.extract(files["deck.pptx"], deadline=time.monotonic() - 1)
+    except docread.Unreadable:
+        pass
+    else:
+        raise AssertionError("an expired time limit stops reading")
+
+    # A file is never held open: the user can rename it right after a failed or successful read.
+    for name in ("locked.pdf", "three.pdf", "report.docx"):
+        moved = files[name].with_name("renamed-" + name)
+        files[name].rename(moved)
+        moved.rename(files[name])
+
+    # Per-file character cap.
+    big = folder / "big.txt"
+    big.write_text("word " * 100_000, encoding="utf8")
+    assert sum(len(t) for _, t in docread.extract(big)) <= docread.MAX_CHARS
+
+    after = {n: hashlib.sha256(p.read_bytes()).hexdigest() for n, p in files.items() if n != "huge.txt"}
+    assert before == after, "documents are never changed"
+    print("Phase 4 readers OK:", len(expected), "types read,", "refusals clean, files never held or changed")
+
+
 PHASES = {name[6:]: fn for name, fn in globals().items() if name.startswith("phase_") and callable(fn)}
 
 
