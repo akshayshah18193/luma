@@ -10,9 +10,9 @@ Last updated: 2026-12-23. Phase 3 is built on branch `phase-3-durable`; phases 4
 |---|---|---|---|
 | 1 | 0.6 | Photos, albums and episodes | Shipped |
 | 2 | 0.7 | Live folders and a lighter app | Shipped |
-| 3 | 0.8 | Nothing gets lost: version control, file identity across renames, playlists and queue | Built, packaged and tested; not merged |
-| R | - | Git, GitHub and release pipeline: see RELEASE_PLAN.md. Must be done before phase 4 | Draft, waiting for decisions D1 to D7 |
-| 4 | 0.9 | Documents you can find: full-text search and better document viewers | Planned in detail, not started |
+| 3 | 0.8 | Nothing gets lost: version control, file identity across renames, playlists and queue | Merged to `main` (PR #1); not yet released, see RELEASE_PLAN.md |
+| R | - | Git, GitHub and release pipeline: see RELEASE_PLAN.md | Pipeline on `main`; CI fix waiting on branch `fix/ci-test-job`; ruleset not applied |
+| 4 | 0.9 | Documents you can find: full-text search and better document viewers | In progress: steps 1 and 2 of 7 done |
 | 5 | 0.10 | Courses: lessons, progress, bookmarks and notes | Planned |
 | 6 | 0.11 | Polish: picture-in-picture, codec messages, more photo dates, artist pictures | Planned |
 | 7 | 0.12 | Storage insight: duplicates and space, report only | Planned |
@@ -84,7 +84,24 @@ Phases 1 and 2 are covered by `test_upgrade.py`, in the sections headed `# Phase
 
 **Goal:** typing a word that appears inside a document finds it, and opening a document is pleasant enough that people stop reaching for another app.
 
-**Status:** planned in detail on 2026-12-23. Not started. Branch `phase-4-documents`, made from wherever phase 3 ends up (`master` after the merge, otherwise `phase-3-durable`).
+**Status:** in progress on branch `phase-4-documents` (from `main` after PR #1). Started 2026-12-23 at the user's word ("move to next plan") while the GitHub CLI could not sign in.
+
+| Step | State | Notes |
+|---|---|---|
+| 0. CI readable without sign-in | Done | `ci.py` turns test failures into public error annotations; checks run on every branch push. Found the runner failure: the test job never built `luma_eq.dll`. Fixed. The same two commits sit alone on `fix/ci-test-job` for `main`. |
+| 1. `docread.py` readers | Done | All types in 4.2 plus `docfixtures.py`. test_upgrade phase 4 checks words, labels, order, notes, refusals, time limit, char cap, and that files are never held open or changed. |
+| 2. `textindex.py` and worker | Done | Wired into refresh, live changes and moves; progress line with Pause. Tests: read once, edit re-reads alone, moves kept, removals dropped, pause, deleted/damaged/newer text.db, budget. |
+| 3. Search | Next | |
+| 4. PDF viewer | | |
+| 5. Office previews | | |
+| 6. Open with default app | Only if approved | |
+| 7. Docs, 0.9.0, Build | | |
+
+Found while building steps 1 and 2 (also in the decisions log):
+- Loading a PDF by path keeps the file locked until the document object is destroyed, even after `close()`. The reader loads PDFs from memory instead, so a user can always rename a file Luma is reading. The viewer (step 4) holds the file only while it is open.
+- The offscreen Qt platform has no fonts, so `QPdfWriter` cannot make test PDFs with text. `docfixtures.pdf` writes PDFs by hand with the built-in Helvetica font (and an outline, for step 4).
+- A failed SQLite open leaves the handle open on Windows, which stopped a damaged text.db being set aside. Fixed.
+- A 3-minute accidental run against the real profile read 5,106 documents (about 28 per second; 1 unreadable) into a 30 MB text.db: 0.99 bytes per character, close to the estimate.
 
 ### 4.0 What was measured before planning
 
@@ -344,11 +361,15 @@ OCR for screenshots and scanned PDFs, local semantic search, face grouping with 
 - 2026-12-23: Orphan cleanup after 90 days was dropped for 0.8. Activity rows carry no "last seen" time, so age could not be judged safely, and the rows are tiny.
 - 2026-12-23: Playlist reordering uses buttons and keys rather than drag; drag in a GridView needs more work than it is worth now.
 - 2026-12-23: Notes live in activity.db with their own FTS table, not in text.db, because notes are user data and text.db is rebuildable.
+- 2026-12-23: Phase 4 started before the release pipeline was finished (the user's call: "gh not working, move to next plan"). The CI fix goes to `main` on its own branch so 0.8.0 is not mixed with phase 4.
+- 2026-12-23: text.db `pages` has a `label` column ("p. 12", "Slide 4", "Sheet: Budget") so snippets need no second lookup. Each document is stored in its own transaction rather than batches of 25 pages: simpler, and fast enough with WAL (28 documents a second measured).
+- 2026-12-23: PDFs are read from memory, never by path, so Luma never holds a file open while reading it.
+- 2026-12-23: The reader pauses when the window sets a hold flag once a second; the worker never reads Qt properties itself (not thread-safe).
 
 ## Open questions for the user
 
 1. Settled: phase order approved by starting phase 3.
-5. Phase 3: Build.bat done. Merge `phase-3-durable` into master?
+5. Settled: phase 3 merged to `main` as PR #1 by the user.
 2. Done: `git init`. Still open: move old ZIPs, logs and screenshots into `archive/` (not deleted)? Git already ignores them.
 3. Should "Open with default app" exist (phase 4, step 6), or should Copy path stay the only way out?
 6. Phase 4: is 1 GB a good default budget for text.db (the searchable text of documents)?

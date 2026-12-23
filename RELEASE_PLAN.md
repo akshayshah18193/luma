@@ -2,7 +2,15 @@
 
 This plan covers how code reaches `main` and how releases are built and published. Product work lives in PLAN.md. Feature phases (phase 4 onward) wait until this plan is carried out.
 
-Status: **rollout in progress** (2026-12-23). Steps 1 and 2 are done; step 4 is being prepared on branch `ci/release-pipeline`.
+Status: **rollout in progress** (2026-12-23). Steps 1, 2, 4 and 5 are done. v0.8.0 is not published yet: the first run on `main` failed its tests (fixed on `fix/ci-test-job`, waiting for a pull request). Steps 3 and 6 (repository settings and ruleset) are not applied, because the GitHub CLI is not signed in.
+
+What happened (2026-12-23):
+- The user opened and merged PR #1 (phase 3 plus pipeline) themselves, as a merge commit, while its `test` check was red. Nothing blocked it because the ruleset was not applied yet.
+- release.yml on `main` ran: lint and build passed, test failed, so nothing was published and no tag was made. This is the pipeline working as designed.
+- The cause, found through public annotations (`ci.py`): the test job never built `luma_eq.dll`, which the equalizer tests load. Locally the DLL was present from an earlier build.
+- Fix: branch `fix/ci-test-job` (two commits from `main`): annotations, checks on branch pushes, and the DLL build in the test job. All three checks passed on GitHub's runners for these commits.
+- Next: the user opens a pull request from `fix/ci-test-job` on github.com and merges it once green. VERSION is still 0.8.0 with no tag, so that merge publishes v0.8.0.
+- Without `gh`, Claude reads check results from the public API (`/commits/<sha>/check-runs` and each run's `/annotations`), which needs no sign-in for a public repository.
 
 Decided on 2026-12-23:
 - D1: https://github.com/akshayshah18193/luma
@@ -26,9 +34,9 @@ Decided on 2026-12-23:
 
 | Item | Now |
 |---|---|
-| Repository | Local only: `D:\project luma\Luma-Local-v0.2\.git`, no remote. |
-| Branches | `master`: the 0.7 baseline (1 commit). `phase-3-durable`: phase 3 (0.8) plus plans (8 commits). |
-| GitHub CLI | Not installed on this PC. |
+| Repository | https://github.com/akshayshah18193/luma (public). Local clone: `D:\project luma\Luma-Local-v0.2`. |
+| Branches | `main` (phase 3 and pipeline, PR #1), `fix/ci-test-job` (CI fix, waiting for a PR), `phase-4-documents` (phase 4 work; includes the CI fix). |
+| GitHub CLI | Installed at `C:\Program Files\GitHub CLI\gh.exe` but not signed in. |
 | Builds | `Build.bat` on this PC. PyInstaller one-folder build (`release\Luma`, 134 MB, 594 files) plus a packaged selftest. |
 | Version | Written by hand in README.txt ("Luma Desktop 0.8"), ui/Sidebar.qml ("v0.8") and CHANGELOG.md ("# 0.8 ..."). There is no single source. |
 | Tests | `check.py`, `test_upgrade.py` (phases 0 to 3), `inspect_ui.py` (offscreen UI; it expects an audio output device), `bench_*.py`. |
