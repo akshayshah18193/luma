@@ -74,4 +74,4 @@ def describe(fid, record):
     # Every row carries the same keys so QML list models keep stable roles.
     return dict(fid=fid, path=path, title=title, name=title, folder=folder, section=section,
                 ext=ext, size=size, modified=modified, indexed=indexed, label=label, override=override,
-                taken=modified, artist="", album="", akey="", track=0, disc=0, year=0, art="")
+                taken=modified, artist="", album="", akey="", track=0, disc=0, year=0, art="", duration=0)

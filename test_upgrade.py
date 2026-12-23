@@ -540,7 +540,9 @@ def phase_3():
         assert app.state["lists"]["Mix"] == [str(music / "renamed.mp3")]
         assert lib.query("Music", "", "", "", "Mix", 0, 60)["total"] == 1
         assert app.files[song2][5] == indexed, "a moved file keeps its first-indexed date"
-        assert rows[str(music / "renamed.mp3")]["title"] == "First Song" and not lib.pending, "tags are not read again"
+        # Only the unmatched twins (new files to Luma) wait for a header read: moved files are not read again.
+        assert rows[str(music / "renamed.mp3")]["title"] == "First Song", "tags are kept"
+        assert all(job[5] == "twin.mp4" for job in lib.pending), ("tags are not read again", lib.pending)
         assert thumbs(beach2) and not thumbs(beach), "thumbnails follow"
         twin3 = next(f for f, r in app.files.items() if r[0].endswith(os.path.join("Three", "twin.mp4")))
         assert not lib.isFavorite(twin3), "ambiguous twins are never matched"
@@ -1088,6 +1090,154 @@ def check_text_search(lib, folder, read_all):
     assert textindex.parse('cafe "big deal" bud') == [(["cafe"], False), (["big", "deal"], False), (["bud"], True)]
     assert textindex.fts_query(textindex.parse('x" OR "y')) == '"x" "OR" "y"*'
     print("Phase 4 search OK: content hits after names, where labels, filters, safe queries and snippets")
+
+
+def course_tree(root):
+    """A generated library of courses: modules, numbered lessons, two courses under one plain folder, a movie,
+    a folder with too few lessons, and documents as resources. Lessons are short real clips when ffmpeg is
+    installed (so their lengths can be read), otherwise a few bytes."""
+    import shutil
+    import subprocess
+    import docfixtures
+    clips = {}
+    for ext in ("mp4", "mkv"):
+        clip = root.parent / f"clip.{ext}"
+        if shutil.which("ffmpeg") and not clip.exists():
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                            "testsrc=duration=6:size=96x64:rate=8", str(clip)], check=True)
+        clips[ext] = clip.read_bytes() if clip.exists() else ext.encode() * 8
+    layout = {
+        "Learning/Python course/Module 1": ["Lesson 1.mp4", "Lesson 2.mp4", "Lesson 10.mp4"],
+        "Learning/Python course/Module 2": ["Lesson 11.mp4", "Lesson 12.mkv"],
+        "Learning/Python course/Module 10": ["Lesson 20.mp4"],
+        "Learning/Rust basics": ["01 Intro.mp4", "02 Ownership.mp4", "03 Borrowing.mp4"],
+        "Learning/Two clips": ["a lesson.mp4", "b lesson.mp4"],
+        "Study/Go": ["Lesson 1.mp4", "Lesson 2.mp4", "Lesson 3.mp4"],
+        "Study/Spanish/Week 1": ["Lesson 1.mp4", "Lesson 2.mp4"],
+        "Study/Spanish/Week 2": ["Lesson 3.mp4"],
+        "Movies": ["Film.mp4"],
+    }
+    for folder, names in layout.items():
+        (root / folder).mkdir(parents=True, exist_ok=True)
+        for name in names:
+            (root / folder / name).write_bytes(clips[name.rsplit(".", 1)[1]])
+    docfixtures.pdf(root / "Learning/Python course/Notes.pdf", pages=("Python notes",))
+    (root / "Learning/Python course/Module 1/cheatsheet.txt").write_text("print, len, range", encoding="utf8")
+    return clips["mp4"][:4] != b"mp4m"                      # True when lessons are real clips
+
+
+def phase_5():
+    """Courses: detection, order, next lesson, progress, overrides that follow renames, durations."""
+    import json
+    import shutil
+    import sqlite3
+    import courses
+    import meta
+    p5 = use_profile("Phase5") / "Library"
+    timed = course_tree(p5)
+    app.state["roots"] = [str(p5)]
+    app.scan(app.state["roots"])
+    lib = Library()
+    lib.refresh()
+    wait(lambda: not lib.reader.busy and not lib.pending, "metadata reader", 30)
+
+    def found():
+        return courses.detect(lib.pools["Videos"], lib.pools["Documents"], app.state["roots"], app.state.get("courses"))
+
+    def by_name():
+        return {c["name"]: c for c in found()}
+
+    cs = by_name()
+    assert sorted(cs) == ["Go", "Python course", "Rust basics", "Spanish"], sorted(cs)   # not Two clips, not Movies
+    py = cs["Python course"]
+    assert [i["name"] for i in py["lessons"]] == ["Lesson 1.mp4", "Lesson 2.mp4", "Lesson 10.mp4", "Lesson 11.mp4",
+                                                 "Lesson 12.mkv", "Lesson 20.mp4"]       # Module 2 before Module 10
+    assert [s["name"] for s in py["sections"]] == ["Module 1", "Module 2", "Module 10"]
+    assert sorted(i["name"] for i in py["resources"]) == ["Notes.pdf", "cheatsheet.txt"]
+    assert [s["name"] for s in cs["Spanish"]["sections"]] == ["Week 1", "Week 2"]
+    assert cs["Rust basics"]["sections"][0]["name"] == ""                                # lessons at the root
+
+    # Durations from MP4 and MKV headers, read in the background.
+    if timed:
+        assert all(i["duration"] == 6000 for i in py["lessons"]), [i["duration"] for i in py["lessons"]]
+    else:
+        print("SKIPPED: ffmpeg is not installed, so lesson lengths from headers are not checked")
+
+    # Progress and the next lesson.
+    fid = [i["fid"] for i in py["lessons"]]
+    progress = {}
+    assert courses.next_lesson(py, progress)["fid"] == fid[0]
+    progress[fid[0]] = (6000, 6000, 1, 100)
+    progress[fid[1]] = (6000, 6000, 1, 101)
+    assert courses.next_lesson(py, progress)["fid"] == fid[2]                           # after the last finished
+    progress[fid[3]] = (20_000, 60_000, 0, 50)
+    assert courses.next_lesson(py, progress)["fid"] == fid[3]                           # the one in progress wins
+    progress[fid[3]] = (60_000, 60_000, 1, 102)
+    assert courses.next_lesson(py, progress)["fid"] == fid[4]                           # across modules
+    assert courses.lesson_after(py, fid[2])["fid"] == fid[3] and courses.lesson_after(py, fid[5]) is None
+    info = courses.summary(py, progress)
+    assert info["lessons"] == 6 and info["done"] == 3 and abs(info["fraction"] - 0.5) < 1e-9
+    if timed:
+        assert info["timed"] and info["remaining"] == 3 * 6000, info
+    for f in fid:
+        progress[f] = (1, 1, 1, 1)
+    assert courses.next_lesson(py, progress) is None
+    lib.activity.set_finished(fid[:2], True)
+    assert {f for f, row in lib.activity.lessons().items() if row[2]} == set(fid[:2])
+    lib.activity.set_finished(fid[:1], False)
+    assert set(lib.activity.lessons()) == {fid[1]}
+
+    # Overrides: make, not, rename, speed; a course inside a made course joins it.
+    learning = str(p5 / "Learning")
+    app.state["courses"] = {"add": [str(p5 / "Learning" / "Two clips")], "not": [str(p5 / "Study" / "Go")],
+                            "names": {str(p5 / "Learning" / "Python course"): "Python 101"},
+                            "speed": {str(p5 / "Learning" / "Python course"): 1.5}}
+    cs = by_name()
+    assert sorted(cs) == ["Python 101", "Rust basics", "Spanish", "Two clips"], sorted(cs)
+    assert cs["Two clips"]["custom"] and len(cs["Two clips"]["lessons"]) == 2
+    app.state["courses"]["add"].append(learning)
+    assert sorted(by_name()) == ["Learning"] + ["Spanish"], sorted(by_name())          # Go is still refused
+    app.state["courses"]["add"].remove(learning)
+
+    # Renaming a course folder keeps its overrides; moving one file out does not rename the folder.
+    os.rename(p5 / "Learning" / "Python course", p5 / "Learning" / "Python 3")
+    app.scan(app.state["roots"])
+    lib.refresh()
+    new_root = str(p5 / "Learning" / "Python 3")
+    assert app.state["courses"]["names"] == {new_root: "Python 101"}, app.state["courses"]
+    assert app.state["courses"]["speed"] == {new_root: 1.5}
+    assert "Python 101" in by_name()
+    saved = json.loads(app.config.read_text("utf8"))
+    assert saved["courses"]["names"] == {new_root: "Python 101"}, "library.json is saved with the new path"
+    (p5 / "Learning" / "Rust basics" / "Misc").mkdir()
+    os.rename(p5 / "Learning" / "Rust basics" / "03 Borrowing.mp4", p5 / "Learning" / "Rust basics" / "Misc" / "03 Borrowing.mp4")
+    app.state["courses"]["names"][str(p5 / "Learning" / "Rust basics")] = "Rust"
+    app.scan(app.state["roots"])
+    lib.refresh()
+    assert app.state["courses"]["names"].get(str(p5 / "Learning" / "Rust basics")) == "Rust"
+    moves = courses.folder_moves([(r"D:\A\Old\x.mp4", r"D:\A\New\x.mp4"), (r"D:\A\y.mp4", r"D:\A\z.mp4")],
+                                 exists=lambda p: p.endswith("New"))
+    assert moves == {r"D:\A\Old": r"D:\A\New"}, moves
+    assert courses.rewrite(r"D:\A\Old\Sub", moves) == r"D:\A\New\Sub" and courses.rewrite(r"D:\A\Older", moves) == r"D:\A\Older"
+    lib.shutdown()
+
+    # meta.db 1 -> 2 gains durations and keeps the tags it had.
+    home = use_profile("Phase5 meta") / "LumaLocal"
+    with sqlite3.connect(home / "meta.db") as db:
+        db.execute("create table meta(fid text primary key, size integer, modified real, taken real, width integer, "
+                   "height integer, camera text, title text, artist text, album text, albumartist text, track integer, "
+                   "disc integer, year integer, art text) without rowid")
+        db.execute("insert into meta(fid, size, modified, title) values ('song', 1, 1, 'Kept title')")
+        db.execute("pragma user_version=1")
+    db.close()
+    m = meta.Meta(home / "meta.db")
+    assert m.load()["song"]["title"] == "Kept title" and m.load()["song"]["duration"] is None
+    m.save([{"fid": "clip", "size": 1, "modified": 1, "duration": 6000}])
+    assert m.load()["clip"]["duration"] == 6000
+    m.close()
+    shutil.rmtree(home.parent, ignore_errors=True)
+    print("Phase 5 courses OK: detection, roots, order, sections, resources, durations, next lesson, progress,"
+          " overrides, renames")
 
 
 PHASES = {name[6:]: fn for name, fn in globals().items() if name.startswith("phase_") and callable(fn)}

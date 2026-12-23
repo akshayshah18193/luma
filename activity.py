@@ -75,6 +75,16 @@ class Activity:
         except sqlite3.Error:
             return False
 
+    def write_many(self, sql, rows):
+        if not self.db:
+            return False
+        try:
+            with self.db:
+                self.db.executemany(sql, rows)
+            return True
+        except sqlite3.Error:
+            return False
+
     def read(self, sql, args=()):
         if not self.db:
             return []
@@ -156,6 +166,23 @@ class Activity:
         return lists[0], lists[1], current, position
 
     # Reading places: the page a document was left at (0-based), out of pages.
+
+    def lessons(self):
+        """{fid: (position, duration, finished, updated)} for every file with progress: course states."""
+        return {fid: (position, duration, finished, updated) for fid, position, duration, finished, updated in
+                self.read("SELECT fid, position, duration, finished, updated FROM progress")}
+
+    def set_finished(self, fids, done):
+        """Mark lessons watched (kept with their length) or unwatched (their progress forgotten)."""
+        fids = list(fids)
+        if not fids:
+            return
+        now = int(time.time())
+        if done:
+            self.write_many("INSERT INTO progress VALUES (?, 0, 0, ?, 1) ON CONFLICT(fid) DO UPDATE SET "
+                            "finished=1, updated=excluded.updated", [(f, now) for f in fids])
+        else:
+            self.write_many("DELETE FROM progress WHERE fid = ?", [(f,) for f in fids])
 
     def save_reading(self, fid, page, pages):
         if pages > 0 and 0 <= page < pages:

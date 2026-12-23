@@ -13,7 +13,7 @@ Last updated: 2026-12-23. Phase 3 is built on branch `phase-3-durable`; phases 4
 | 3 | 0.8 | Nothing gets lost: version control, file identity across renames, playlists and queue | Shipped: v0.8.0 on GitHub |
 | R | - | Git, GitHub and release pipeline: see RELEASE_PLAN.md | Pipeline live, v0.8.0 published; ruleset not applied yet |
 | 4 | 0.9 | Documents you can find: full-text search and better document viewers | Done: ships as v0.9.0 when `phase-4-documents` is merged |
-| 5 | 0.10 | Courses: lessons, progress, bookmarks and notes | Planned |
+| 5 | 0.10 | Courses: lessons, progress, bookmarks and notes | In progress on `phase-5-courses`: step 1 of 5 done |
 | 6 | 0.11 | Polish: picture-in-picture, codec messages, more photo dates, artist pictures | Planned |
 | 7 | 0.12 | Storage insight: duplicates and space, report only | Planned |
 | 8 | 1.0 | Stabilize and ship | Planned |
@@ -257,38 +257,55 @@ Safety, shared by all extractors:
 
 **Goal:** a folder of lessons behaves like a course: you can see how far you are, continue with one click, and keep notes against moments in a video.
 
-### 5.1 Detecting courses
-- A course is a folder that holds at least 3 lesson videos in its subtree and is labeled Knowledge & Learning, or whose own name matches the learning patterns. Subfolders become sections (Module 1, Module 2). Lessons are ordered by natural sort of their path relative to the course root.
-- The course root is the highest folder below a generic learning container (such as `Courses`, `Learning` or a source root) that holds no unrelated videos.
-- Overrides are kept in library.json under `courses`: Make this a course, Not a course, Rename course and Set course root. They follow moves through phase 3's `carry`.
-- PDFs and text files inside the course folder are listed as course resources. Archives stay hidden, as everywhere else.
+Status: in progress on branch `phase-5-courses` (started from `phase-4-documents` on 2026-12-23, after the user asked to merge phase 4 and start phase 5).
 
-### 5.2 Progress and playback
-- Each lesson shows as done (from the existing `finished` flag), in progress or not started. A course page shows sections, lessons, the share completed and the total and remaining time, once durations are known.
-- Durations come from playback and from a background header-only probe through Qt metadata. No ffprobe is required.
-- Mark a lesson or a whole section watched or unwatched.
-- **Next lesson** follows course order across folders. Home's **Keep learning** row becomes one card per course, showing its next lesson and progress, instead of a list of loose videos.
-- Playback speed is remembered per course.
+| Step | Status | Notes |
+|---|---|---|
+| 1. `courses.py` detection, overrides, durations | Done | Detection by climbing section-like folder names, order, sections, resources, next lesson, summary; overrides in library.json `courses` follow folder renames (`folder_moves` requires the old folder gone and the new one present). meta.db schema 2 adds `duration` (ALTER TABLE, tags kept) read from MP4/MOV `mvhd` and MKV/WebM headers; videos of those types join the background reader. `Activity.lessons` and `set_finished`. Tests: phase 5 (generated course tree with real clips when ffmpeg is present). |
+| 2. Courses view, course page, Keep learning, next lesson, mark watched, speed | Next | |
+| 3. Bookmarks and notes (activity schema 4), note search, Markdown export | | |
+| 4. Folder label rules and topic chips | | |
+| 5. Docs, 0.10.0, Build | | |
 
-### 5.3 Bookmarks and notes (user data)
-- Schema 3 of activity.db adds:
-  - `bookmarks(id, fid, ms, label, created)`;
-  - `notes(id, fid, ms, text, created, updated)`;
-  - an FTS5 table `notes_fts`. It stays in activity.db because notes are user data, unlike text.db.
-- In the video viewer, B adds a bookmark and N adds a note at the current time. Both are listed in a side panel; clicking one seeks to it.
-- Notes are searchable from Home search, under a "Notes" group in the results.
-- Export a course's notes as Markdown through a Save dialog the user confirms. The file goes where the user chooses and never into the course folder by default.
+### 5.0 What the code already has (read before planning, 2026-12-23)
+- Videos are labeled Movies, Knowledge & Learning or Unsorted by `classify.category` (folder names first, then the file name; `LEARN` and `UNIT` patterns). Manual labels are per file in library.json `labels`.
+- `activity.progress` has position, duration and `finished` per file; it follows moves. Schema 3 is taken by reading places, so bookmarks and notes are **schema 4** (backup `activity.db.bak-3`).
+- "Next video" is `views.nextInFolder`: the next file in the same folder only. Home's Keep learning row is the first 24 learning videos.
+- N is already "next video" in the viewer, so a note at the current time is **Shift+N**; B (bookmark) is free.
+- No video durations are known until a video has played. `meta.py` already walks MP4 boxes for tags; it can read `mvhd` for duration, and a small EBML reader can read MKV/WebM `Duration`. Both are header-only.
+- Music's album pages (`openAlbum`, a detail header and a list) are the pattern for a course page.
 
-### 5.4 Bulk classification and topics
-- Set the label for a folder: a folder rule in library.json `rules`, applied in the Agents.md order after manual labels. Per-file labels still win. An "Undo" notice is shown, and resetting to Automatic is always available.
-- Topic chips come from course and folder names through an editable keyword table, with no online lookup: AI, Machine learning, Programming, Cloud, Game development, Quantum computing, Finance and NSE/BSE.
+### 5.1 Detecting courses (`courses.py`, pure functions over the views)
+- Start from every folder that directly holds Knowledge & Learning videos. Climb to the parent while the current folder's name looks like a section (starts with a number, or with module, chapter, unit, section, part, week, day, lesson, lecture, session, class or topic) and the parent is still inside the source root. Where the climb stops is the course root. This keeps "Study/Python" and "Study/Rust" as two courses, and "Python/Module 1" and "Python/Module 2" as one.
+- A course needs at least 3 lessons in its subtree. Sections are the lesson folders' paths relative to the root ("Module 1", "Module 2 / Extras"); lessons at the root are the first section. Lessons are ordered by natural sort of their relative path.
+- Overrides in library.json `courses`: `add` (Make this a course, which also sets the root), `not` (Not a course), `names` (Rename course) and `speed` (playback speed per course). All are keyed by folder path, and a folder rename found by moves rewrites them (old prefix to new prefix, from the moved files' paths).
+- Resources: documents (PDF, Word, text...) inside the course folder, listed on the course page. Archives stay hidden.
+- Durations: meta.db gains `duration` (schema bump; meta.db is rebuildable) read from MP4/M4V/MOV `mvhd` and MKV/WebM `Duration`, header-only, by the existing background reader. Playback durations from `progress` fill the gaps.
+
+### 5.2 Courses view, course page and progress
+- Videos gets a **Courses** view next to the grid: one card per course with its name, lesson count, progress bar and next lesson. Topic chips filter it (5.4).
+- The course page (like an album page): name, "7 of 12 lessons", total and remaining time when durations are known, **Continue** (plays the next lesson), Mark section watched or unwatched, the lessons grouped by section with done, in progress or not started, and the resources.
+- Next lesson: the in-progress lesson if there is one, else the lesson after the most recently played finished one, else the first unfinished lesson in course order. Up next after a lesson ends follows course order across sections, instead of the folder only.
+- Mark a lesson or a section watched or unwatched (`activity.set_finished`).
+- Home's **Keep learning** becomes one card per course with its progress; clicking plays the next lesson, and See all opens the Courses view.
+- Playback speed is remembered per course and applied when one of its lessons starts.
+
+### 5.3 Bookmarks and notes (user data, activity.db schema 4)
+- Tables: `bookmarks(id, fid, ms, label, created)`, `notes(id, fid, ms, text, created, updated)` and `notes_fts` (FTS5, `unicode61 remove_diacritics 2`, kept in step with `notes`). They follow moves through `Activity.carry`.
+- In the video viewer, **B** adds a bookmark and **Shift+N** a note at the current time. A side panel lists both by time; clicking one seeks there; notes can be edited and deleted.
+- Search on Home and in Videos also finds notes: the lesson's card appears after name matches with "Note 12:34" and the note's words, and opening it seeks to that moment.
+- **Export notes** on the course page writes Markdown (course, sections, lessons, `[12:34] note`) through a Save dialog. The dialog starts in the user's Documents folder, never in the course folder.
+
+### 5.4 Folder label rules and topics
+- **Label this folder** (card menu and Manage folders): a rule in library.json `rules` {folder: label}, applied after automatic labels and before nothing else: a file's own manual label still wins. A notice offers Undo, and Automatic removes the rule. Rules follow folder renames like course overrides.
+- Topic chips come from course and folder names through a keyword table, with no online lookup: AI, Machine learning, Programming, Cloud, Game development, Quantum computing, Finance and NSE/BSE. The table lives in `courses.py` and can be extended through library.json `topics` {topic: [keywords]}.
 
 ### 5.5 Tests
-- A fixture course tree with modules and lessons named Lesson 1 to Lesson 12.
-- Check detection, ordering, next lesson across modules, completion, overrides, and bookmarks and notes surviving a course folder rename.
-- Check note search, Markdown export to a temporary folder, and the activity.db 2 to 3 migration.
+- `test_upgrade.py` phase 5 with a generated course tree: "Python course/Module 1..3/Lesson 1..12", lessons at a course root, two courses under one plain folder, a movie folder that must not become a course, PDFs as resources.
+- Checks: detection and roots, ordering (Lesson 2 before Lesson 10), next lesson across modules and after finished lessons, completion and remaining time, overrides (make, not, rename, speed) and their survival across a course folder rename, folder rules (per-file label wins, Undo), topics, durations from MP4 and MKV headers, bookmarks and notes CRUD, notes surviving a rename and a restart, note search, Markdown export to a temporary folder, activity.db 3 to 4 migration with backup.
+- `inspect_ui.py`: Courses view and course page render, Continue plays the next lesson, B and Shift+N add entries, the notes panel seeks, Keep learning shows course cards.
 
-**Done when:** these tests pass; Home shows course cards for the fixtures; notes survive a restart and a rename.
+**Done when:** these tests pass; Home shows course cards for the fixtures; notes survive a restart and a rename; Build.bat's selftest passes; the size grows by no more than 2 MB.
 
 ---
 

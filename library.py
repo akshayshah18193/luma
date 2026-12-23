@@ -10,6 +10,7 @@ from PySide6.QtCore import QObject, Slot, Signal, QUrl, QTimer
 from PySide6 import QtQuick, QtMultimedia
 
 import app
+import courses as course_rules
 import docread
 import meta as metadata
 import opener
@@ -309,7 +310,7 @@ class Library(QObject, Views, PlayQueue, Playlists):
             return None
         if item["title"].lower() in {"cover.jpg","cover.png","folder.jpg","front.jpg","cover.jpeg","folder.png"}:
             self.art[item["folder"]] = fid
-        if item["section"] in ("Pictures", "Music"):
+        if item["section"] in ("Pictures", "Music") or (item["section"] == "Videos" and item["ext"] in metadata.VIDEO_EXT):
             known = self.known.get(fid)
             fresh = known and known["size"] == item["size"] and known["modified"] == item["modified"]
             self.apply_meta(item, known if fresh else None)
@@ -552,12 +553,17 @@ class Library(QObject, Views, PlayQueue, Playlists):
             if record:
                 paths[path] = record[0]
         lists = app.state["lists"]
-        if any(f in moved for f in labels) or any(p in paths for songs in lists.values() for p in songs):
+        # Course overrides and folder rules name folders: they follow folders that were renamed or moved whole.
+        folders = course_rules.rewrite_folders(app.state.get("courses"), app.state.get("rules"),
+                                               course_rules.folder_moves(paths.items()))
+        if any(f in moved for f in labels) or any(p in paths for songs in lists.values() for p in songs) or folders:
             before = app.state
             relabeled = {f: v for f, v in labels.items() if f not in moved}
             relabeled.update((moved[f], v) for f, v in labels.items() if f in moved)
             app.state = dict(before, labels=relabeled,
                              lists={name: [paths.get(p, p) for p in songs] for name, songs in lists.items()})
+            if folders:
+                app.state["courses"], app.state["rules"] = folders
             try:
                 app.save()
             except OSError:
@@ -575,8 +581,12 @@ class Library(QObject, Views, PlayQueue, Playlists):
     # ------------------------------------------------------------ media details
 
     def apply_meta(self, item, known):
-        """Fill photo dates and song tags. Untagged songs fall back to their names and folders."""
+        """Fill photo dates, song tags and video durations. Untagged songs fall back to their names and folders."""
         known = known or {}
+        if item["section"] == "Videos":
+            item["duration"] = known.get("duration") or 0
+            self.find[item["fid"]] = item["path"].casefold()
+            return
         if item["section"] == "Pictures":
             item["taken"] = known.get("taken") or item["modified"]
             self.find[item["fid"]] = item["path"].casefold()
