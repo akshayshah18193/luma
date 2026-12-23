@@ -4,6 +4,8 @@ name: checks
 
 on:
   pull_request:
+  push:
+    branches-ignore: [main]     # main is checked by release.yml
   workflow_dispatch:
   workflow_call:
     inputs:
