@@ -1,4 +1,4 @@
-"""Make the README screenshots from a generated demo library, so no real file, name or picture ever
+r"""Make the README screenshots from a generated demo library, so no real file, name or picture ever
 appears in them. Everything is made here: painted photos with EXIF dates, tagged songs with cover art,
 short video clips (when ffmpeg is installed) and a few documents.
 
