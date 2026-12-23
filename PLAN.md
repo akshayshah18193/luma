@@ -10,9 +10,9 @@ Last updated: 2026-12-23. Phase 3 is built on branch `phase-3-durable`; phases 4
 |---|---|---|---|
 | 1 | 0.6 | Photos, albums and episodes | Shipped |
 | 2 | 0.7 | Live folders and a lighter app | Shipped |
-| 3 | 0.8 | Nothing gets lost: version control, file identity across renames, playlists and queue | Built, packaged and tested; not merged |
-| R | - | Git, GitHub and release pipeline: see RELEASE_PLAN.md. Must be done before phase 4 | Draft, waiting for decisions D1 to D7 |
-| 4 | 0.9 | Documents you can find: full-text search and better document viewers | Planned in detail, not started |
+| 3 | 0.8 | Nothing gets lost: version control, file identity across renames, playlists and queue | Shipped: v0.8.0 on GitHub |
+| R | - | Git, GitHub and release pipeline: see RELEASE_PLAN.md | Pipeline live, v0.8.0 published; ruleset not applied yet |
+| 4 | 0.9 | Documents you can find: full-text search and better document viewers | In progress: steps 1 to 4 of 7 done |
 | 5 | 0.10 | Courses: lessons, progress, bookmarks and notes | Planned |
 | 6 | 0.11 | Polish: picture-in-picture, codec messages, more photo dates, artist pictures | Planned |
 | 7 | 0.12 | Storage insight: duplicates and space, report only | Planned |
@@ -84,7 +84,28 @@ Phases 1 and 2 are covered by `test_upgrade.py`, in the sections headed `# Phase
 
 **Goal:** typing a word that appears inside a document finds it, and opening a document is pleasant enough that people stop reaching for another app.
 
-**Status:** planned in detail on 2026-12-23. Not started. Branch `phase-4-documents`, made from wherever phase 3 ends up (`master` after the merge, otherwise `phase-3-durable`).
+**Status:** in progress on branch `phase-4-documents` (from `main` after PR #1). Started 2026-12-23 at the user's word ("move to next plan") while the GitHub CLI could not sign in.
+
+| Step | State | Notes |
+|---|---|---|
+| 0. CI readable without sign-in | Done | `ci.py` turns test failures into public error annotations; checks run on every branch push. Found the runner failure: the test job never built `luma_eq.dll`. Fixed. The same two commits sit alone on `fix/ci-test-job` for `main`. |
+| 1. `docread.py` readers | Done | All types in 4.2 plus `docfixtures.py`. test_upgrade phase 4 checks words, labels, order, notes, refusals, time limit, char cap, and that files are never held open or changed. |
+| 2. `textindex.py` and worker | Done | Wired into refresh, live changes and moves; progress line with Pause. Tests: read once, edit re-reads alone, moves kept, removals dropped, pause, deleted/damaged/newer text.db, budget. |
+| 3. Search | Done | Safe query building, content hits after name matches with where and snippet, incremental name search, `bench_text.py`. Budget decision below: content search runs on its own thread. UI test shows the snippet on a card. |
+| 4. PDF viewer | Done | `ui/PdfViewer.qml`: page field, prev/next, zoom (buttons, Ctrl+wheel, Ctrl+= / - / 0), fit width or page, outline panel, find with match count, highlight and F3 / Shift+F3. Remembers the page (activity schema 3, backup `activity.db.bak-2`) and reopens there; opened from a search hit it starts at the hit. Home has Continue reading with % read. Tests: 2 -> 3 upgrade, reading places, UI test drives all of it. |
+| 5. Office previews | Next | |
+| 6. Open with default app | Only if approved | |
+| 7. Docs, 0.9.0, Build | | |
+
+Found while building steps 1 and 2 (also in the decisions log):
+- Loading a PDF by path keeps the file locked until the document object is destroyed, even after `close()`. The reader loads PDFs from memory instead, so a user can always rename a file Luma is reading. The viewer (step 4) holds the file only while it is open: the PDF reader sits in a Loader that exists only while a PDF is shown, and the UI test renames the PDF right after closing it.
+- Qt's QML `PdfSearchModel` gives match outlines as `QPolygonF`, which JavaScript cannot read; the viewer draws them with Qt Shapes (`PathMultiline`). Outline entries with a `/Fit` destination print a harmless "bookmark with invalid location" warning; they still jump to the right page.
+- The offscreen Qt platform has no fonts, so `QPdfWriter` cannot make test PDFs with text. `docfixtures.pdf` writes PDFs by hand with the built-in Helvetica font (and an outline, for step 4).
+- A failed SQLite open leaves the handle open on Windows, which stopped a damaged text.db being set aside. Fixed.
+- **Budget decision (4.4), measured with `bench_text.py` on 5,000 generated documents plus 95,000 media records:** searching document text inline cost 232 ms at the median. Profiling showed 90% of that was a per-character accent fold in Python (replaced by a cached `str.translate` table: about 1 ms per 10,000 characters) and making snippets for all 200 hits (now only for shown rows). What remained was SQLite ranking common words, about 93 ms, which no query change removes. So content search runs on its own thread (`textindex.Searcher`, own read connection, only the latest request counts, snippets for the first 60 hits made there). Result: the window spends 0.1 ms at the median (p95 33 ms, the first keystroke's full name scan, same as 0.8); document matches arrive 46 ms later at the median (75 ms for a very common word, worst 590 ms). They are appended after the name matches rather than in a separate group: the snippet line marks them, and a group header in the grid was not worth the complexity.
+- Reading rate in the benchmark: 48 documents a second once tag reading is done. Document reading waits while tags and photo dates are read (by design); the benchmark's 95,000 fake media records made that wait 20 minutes, so it is now timed separately.
+- The window's card reuse (`syncRows`) did not refresh a card already on screen when only its snippet changed; found by the UI test and fixed.
+- A 3-minute accidental run against the real profile read 5,106 documents (about 28 per second; 1 unreadable) into a 30 MB text.db: 0.99 bytes per character, close to the estimate.
 
 ### 4.0 What was measured before planning
 
@@ -344,11 +365,16 @@ OCR for screenshots and scanned PDFs, local semantic search, face grouping with 
 - 2026-12-23: Orphan cleanup after 90 days was dropped for 0.8. Activity rows carry no "last seen" time, so age could not be judged safely, and the rows are tiny.
 - 2026-12-23: Playlist reordering uses buttons and keys rather than drag; drag in a GridView needs more work than it is worth now.
 - 2026-12-23: Notes live in activity.db with their own FTS table, not in text.db, because notes are user data and text.db is rebuildable.
+- 2026-12-23: Phase 4 started before the release pipeline was finished (the user's call: "gh not working, move to next plan"). The CI fix goes to `main` on its own branch so 0.8.0 is not mixed with phase 4.
+- 2026-12-23: text.db `pages` has a `label` column ("p. 12", "Slide 4", "Sheet: Budget") so snippets need no second lookup. Each document is stored in its own transaction rather than batches of 25 pages: simpler, and fast enough with WAL (28 documents a second measured).
+- 2026-12-23: PDFs are read from memory, never by path, so Luma never holds a file open while reading it.
+- 2026-12-23: At the user's request, a GitHub README.md (features, screenshots, roadmap, build and release cycle) went to `main` on its own branch `docs/readme`, before step 4. Screenshots come from `scripts/screenshots.py`, which renders a generated demo library; run it with `--root "D:\Luma demo"` so viewer paths show no user name. Update README.md's feature list and roadmap at the end of each phase.
+- 2026-12-23: The reader pauses when the window sets a hold flag once a second; the worker never reads Qt properties itself (not thread-safe).
 
 ## Open questions for the user
 
 1. Settled: phase order approved by starting phase 3.
-5. Phase 3: Build.bat done. Merge `phase-3-durable` into master?
+5. Settled: phase 3 merged to `main` as PR #1 by the user.
 2. Done: `git init`. Still open: move old ZIPs, logs and screenshots into `archive/` (not deleted)? Git already ignores them.
 3. Should "Open with default app" exist (phase 4, step 6), or should Copy path stay the only way out?
 6. Phase 4: is 1 GB a good default budget for text.db (the searchable text of documents)?

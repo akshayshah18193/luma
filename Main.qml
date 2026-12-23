@@ -112,7 +112,8 @@ ApplicationWindow {
             if (j !== i) { rowsModel.move(j, i, 1); fids.splice(i, 0, fids.splice(j, 1)[0]) }
             let old = rowsModel.get(i)
             if (old.label !== row.label || old.override !== row.override || old.size !== row.size
-                    || old.modified !== row.modified || old.fav !== row.fav || old.progress !== row.progress)
+                    || old.modified !== row.modified || old.fav !== row.fav || old.progress !== row.progress
+                    || old.snippet !== row.snippet || old.where !== row.where)
                 rowsModel.set(i, row)
         }
         shown = fids
@@ -152,6 +153,7 @@ ApplicationWindow {
     property var groups: []
     property var detailInfo: ({})
     property var metaInfo: ({busy:false, done:0, total:0})
+    property var textInfo: ({busy:false, done:0, total:0, paused:false, full:false, problem:""})
     property var tlYears: []
     function loadGroups() { groups = musicView==="albums" ? library.albums(search.text) : library.artists(search.text) }
     function setMusicView(v) { musicView = v; playlist = ""; updateResults() }
@@ -211,6 +213,8 @@ ApplicationWindow {
     Connections {
         target: library
         function onMetaChanged() { metaInfo = library.metaStatus(); metaRefresh.restart() }
+        function onTextProgress(info) { textInfo = info }
+        function onContentReady() { if (search.text) updateResults(true) }
     }
     Timer { id: metaRefresh; interval: 900; onTriggered: { updateResults(true); refreshShelves() } }
     function go(i) {
@@ -359,6 +363,7 @@ ApplicationWindow {
     // Draw the window first, then build the views from the saved index (0.1 s per 15,000 files).
     property bool started: false
     readonly property bool viewerOpen: viewer.opened     // read by the idle thumbnail maker
+    readonly property bool videoOpen: viewer.playingVideo   // document reading waits while a video plays
     readonly property bool loaded: !!info.sections.Music
     Connections { target: win; enabled: !win.started; function onFrameSwapped() { win.started = true; if (!scan.busy) reload() } }
     Timer {
@@ -436,7 +441,7 @@ ApplicationWindow {
         RowLayout {
             Layout.fillWidth:true
             TextField {
-                id:search; implicitHeight:48; placeholderTextColor:muted
+                id:search; objectName:"searchField"; implicitHeight:48; placeholderTextColor:muted
                 Layout.fillWidth:true
                 placeholderText:page===0?"Search your entire library    /":"Search "+names[page].toLowerCase()+"    /"
                 onTextEdited: debounce.restart()
@@ -463,6 +468,17 @@ ApplicationWindow {
             Caption { objectName:"scanLine"; Layout.fillWidth:true; text:scan.busy?(scan.paused?"Paused":"Scanning")+"   ·   "+scan.count+" files   /   "+(scan.folders||0)+" folders":(scan.message||"")+(scan.errors?"  "+scan.errors+" inaccessible entries or offline folders":"") }
             ActionButton { objectName:"pauseScan"; visible:scan.busy; text:scan.paused?"Resume":"Pause"; onClicked:change(scan.paused?"resume":"pause") }
             ActionButton { visible:scan.busy; text:"Cancel"; onClicked:change("stop") }
+        }
+        RowLayout {
+            visible:textInfo.full || !!textInfo.problem || (textInfo.busy && textInfo.total>20)
+            Caption {
+                objectName:"textProgress"; Layout.fillWidth:true
+                text:textInfo.problem ? textInfo.problem
+                    : textInfo.full ? "The document text index is full. Some documents are not searchable by their contents."
+                    : (textInfo.paused ? "Reading documents paused" : "Reading documents") + "   ·   "
+                      + Number(textInfo.done).toLocaleString(Qt.locale(), "f", 0) + " of " + Number(textInfo.total).toLocaleString(Qt.locale(), "f", 0)
+            }
+            ActionButton { objectName:"pauseReading"; visible:textInfo.busy; text:textInfo.paused?"Resume":"Pause"; onClicked:library.pauseReading(!textInfo.paused) }
         }
         Caption {
             objectName:"metaProgress"
@@ -729,7 +745,12 @@ ApplicationWindow {
                             text:(musicDetail && detailInfo.kind==="album" && tile.modelData.track?tile.modelData.track+".   ":"")+tile.modelData.title
                             color:tile.modelData.fid===song.fid?mint:"#f5f7fa"
                         }
-                        Caption { width:parent.width; text:tile.kind===2?[tile.modelData.artist,tile.modelData.album].filter(x=>x).join("   ·   "):((sort.currentIndex===5)?tile.modelData.folder.split(/[\\/]/).pop():tile.modelData.label)+"   ·   "+(grid.listMode?sizeText(tile.modelData.size)+"   ·   ":"")+Qt.formatDate(new Date(tile.modelData.taken*1000),"dd MMM yyyy") }
+                        Label {   // a document found by its contents: where, and the words around the match
+                            objectName:"snippet"; visible:!!tile.modelData.snippet; width:parent.width
+                            textFormat:Text.StyledText; elide:Text.ElideRight; maximumLineCount:1; font.pixelSize:13; color:muted
+                            text:(tile.modelData.where?tile.modelData.where+"   ·   ":"")+(tile.modelData.snippet||"").replace(/<b>/g,"<b><font color='"+mint+"'>").replace(/<\/b>/g,"</font></b>")
+                        }
+                        Caption { visible:!tile.modelData.snippet; width:parent.width; text:tile.kind===2?[tile.modelData.artist,tile.modelData.album].filter(x=>x).join("   ·   "):((sort.currentIndex===5)?tile.modelData.folder.split(/[\\/]/).pop():tile.modelData.label)+"   ·   "+(grid.listMode?sizeText(tile.modelData.size)+"   ·   ":"")+Qt.formatDate(new Date(tile.modelData.taken*1000),"dd MMM yyyy") }
                     }
                 }
             }

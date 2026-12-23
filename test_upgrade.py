@@ -603,7 +603,7 @@ def phase_3():
     db.close()
     for _ in range(2):
         a = Activity(old)
-        assert a.favorites() == ["abc"] and a.db.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert a.favorites() == ["abc"] and a.db.execute("PRAGMA user_version").fetchone()[0] >= 2
         a.save_queue(["x", "y"], ["y", "x"])
         a.close()
     backup = home / "activity.db.bak-1"
@@ -681,6 +681,323 @@ def phase_3():
     assert all(p.read_bytes() == data for p, data in originals.items() if p.exists()), "source files must not change"
     moved_bytes = {(p3 / "Music" / "Blue" / "again.mp3").read_bytes(), (p3 / "Videos" / "Kept" / "film.mp4").read_bytes()}
     assert moved_bytes == {originals[music / "a.mp3"], originals[videos / "film.mp4"]}
+
+
+def phase_4():
+    """Documents you can find: text readers for every searchable type, safe on broken and hostile files."""
+    import hashlib
+    import docfixtures
+    import docread
+    folder = use_profile("Phase4") / "docs"
+    files = docfixtures.make_all(folder)
+    before = {n: hashlib.sha256(p.read_bytes()).hexdigest() for n, p in files.items() if n != "huge.txt"}
+
+    def text(name):
+        return "\n".join(t for _, t in docread.extract(files[name]))
+
+    def labels(name):
+        return [label for label, _ in docread.extract(files[name])]
+
+    expected = {"notes.txt": "café and a résumé", "wide.txt": "periwinkle", "legacy.txt": "crème brûlée",
+                "readme.md": "mongoose", "table.csv": "kumquat", "report.docx": "café budget grew",
+                "budget.xlsx": "Northwind\t4200", "deck.pptx": "Roadmap pelican", "garden.odt": "Plant basil\tand",
+                "stock.ods": "Walnut\t17", "talk.odp": "Remember the ferry", "menu.rtf": "Café menu",
+                "book.epub": "The fox & the hedgehog.", "three.pdf": "Second page café",
+                "minutes.doc": "Legacy minutes about the orchard"}
+    for name, words in expected.items():
+        assert words in text(name), (name, text(name)[:300])
+
+    # Structure: headings, tables, footnotes, sheets by workbook order, slides by presentation order, notes.
+    assert "Alpha\nBeta" in text("report.docx") and "Footnote marmalade" in text("report.docx")
+    assert labels("budget.xlsx") == ["Sheet: Budget", "Sheet: Notes"], labels("budget.xlsx")
+    assert "Inline zucchini" in text("budget.xlsx") and "SUM" not in text("budget.xlsx"), "formulas are never shown"
+    assert labels("deck.pptx") == ["Slide 1", "Slide 2", "Slide 3"]
+    assert docread.extract(files["deck.pptx"])[1][1].endswith("Notes: Speaker reminder tangerine")
+    assert labels("three.pdf") == ["p. 1", "p. 2", "p. 3"] and labels("stock.ods") == ["Sheet: Stock"]
+    assert text("stock.ods").count("Walnut") == 1, "repeated empty cells and rows are not multiplied"
+    assert labels("talk.odp") == ["Slide 1", "Slide 2"]
+    assert "Eight bit budget memo" in text("minutes.doc")
+    assert text("book.epub").index("fox") < text("book.epub").index("albatross"), "spine order"
+    assert "hidden()" not in text("book.epub") and "color:red" not in text("book.epub")
+    rtf = text("menu.rtf")
+    assert "€ prices" in rtf and "Naïve owl {braces}" in rtf and "visible link" in rtf, rtf
+    for hidden in ("Arial", "Hidden writer", "Secret title", "HYPERLINK", "89504e47"):
+        assert hidden not in rtf, (hidden, rtf)
+    assert text("garden.odt").startswith("Garden plan\nPlant basil")
+    pages = docread.extract(files["long.txt"])
+    assert len(pages) >= 2 and pages[-1][1].endswith("needle at the end"), "long text is split into pages"
+    assert all(len(t) <= docread.PAGE_CHARS for _, t in pages)
+
+    # Refusals: each is a quick, clean failure that the index remembers.
+    for name, kind in (("locked.pdf", docread.Unreadable), ("random.docx", docread.Unreadable),
+                       ("bomb.docx", docread.Unreadable), ("entity.xlsx", docread.Unreadable),
+                       ("huge.txt", docread.Skipped), ("script.js", docread.Skipped)):
+        started = time.monotonic()
+        try:
+            docread.extract(files[name])
+        except kind:
+            pass
+        else:
+            raise AssertionError(f"{name} should raise {kind.__name__}")
+        assert time.monotonic() - started < 5, name
+    assert docread.extract(files["empty.txt"]) == []
+    try:
+        docread.extract(files["deck.pptx"], deadline=time.monotonic() - 1)
+    except docread.Unreadable:
+        pass
+    else:
+        raise AssertionError("an expired time limit stops reading")
+
+    # A file is never held open: the user can rename it right after a failed or successful read.
+    for name in ("locked.pdf", "three.pdf", "report.docx"):
+        moved = files[name].with_name("renamed-" + name)
+        files[name].rename(moved)
+        moved.rename(files[name])
+
+    # Per-file character cap.
+    big = folder / "big.txt"
+    big.write_text("word " * 100_000, encoding="utf8")
+    assert sum(len(t) for _, t in docread.extract(big)) <= docread.MAX_CHARS
+
+    print("Phase 4 readers OK:", len(expected), "types read, refusals clean, files never held")
+    check_text_index(folder, files)
+    before.pop("notes.txt")                                  # the test edits this one itself
+    after = {n: hashlib.sha256(p.read_bytes()).hexdigest() for n, p in files.items() if n in before}
+    assert before == after, "documents are never changed"
+    check_reading_places()
+
+
+def check_reading_places():
+    """activity.db 2 -> 3 keeps a backup and the data; reading places are saved, listed and follow moves."""
+    import sqlite3
+    from activity import Activity, SCHEMA
+    home = use_profile("Phase4 reading") / "LumaLocal"
+    old = home / "activity.db"
+    with sqlite3.connect(old) as db:
+        db.executescript("""CREATE TABLE progress(fid TEXT PRIMARY KEY, position INTEGER NOT NULL,
+            duration INTEGER NOT NULL, updated INTEGER NOT NULL, finished INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+            CREATE TABLE plays(fid TEXT PRIMARY KEY, count INTEGER NOT NULL, last INTEGER NOT NULL) WITHOUT ROWID;
+            CREATE TABLE favorites(fid TEXT PRIMARY KEY, added INTEGER NOT NULL) WITHOUT ROWID;
+            CREATE TABLE queue(kind INTEGER NOT NULL, pos INTEGER NOT NULL, fid TEXT NOT NULL,
+                PRIMARY KEY(kind, pos)) WITHOUT ROWID;
+            CREATE TABLE queue_place(id INTEGER PRIMARY KEY CHECK(id = 0), current INTEGER NOT NULL,
+                position INTEGER NOT NULL);
+            INSERT INTO favorites VALUES ('abc', 1); INSERT INTO queue VALUES (0, 0, 'q');
+            PRAGMA user_version = 2;""")
+    db.close()
+    assert SCHEMA == 3
+    for _ in range(2):
+        a = Activity(old)
+        assert a.favorites() == ["abc"] and a.db.execute("PRAGMA user_version").fetchone()[0] == 3
+        a.close()
+    with sqlite3.connect(home / "activity.db.bak-2") as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert db.execute("SELECT fid FROM queue").fetchall() == [("q",)]
+    db.close()
+
+    a = Activity(old)
+    a.save_reading("first", 0, 10)              # opened and closed: not "reading"
+    a.save_reading("middle", 4, 10)
+    a.save_reading("last", 9, 10)               # finished: not "reading"
+    a.save_reading("bad", 12, 10)               # out of range: ignored
+    assert a.reading_at("middle") == 4 and a.reading_at("bad") == 0 and a.reading_at("none") == 0
+    assert a.reading() == [("middle", 0.5)]
+    a.save_reading("middle", 6, 10)
+    assert a.reading() == [("middle", 0.7)]
+    a.carry({"middle": "moved"})
+    assert a.reading_at("moved") == 6 and a.reading_at("middle") == 0
+    a.close()
+    print("Phase 4 reading places OK: upgrade backup, saved page, Continue reading list, moves kept")
+
+
+def check_text_index(folder, files):
+    """text.db: documents are read once, re-read only when changed, follow moves, and survive damage."""
+    import sqlite3
+    import textindex
+
+    def matches(lib, word):
+        rows = lib.texts.db.execute("select pages.fid from words join pages on pages.id = words.rowid "
+                                    "where words match ?", (word,)).fetchall()
+        return {app.files[f][0].rsplit(os.sep, 1)[-1] for (f,) in rows if f in app.files}
+
+    def read_all(lib):
+        lib.queue_documents()
+        wait(lambda: not lib.text_reader.busy, "document reading", 60)
+        return lib.text_reader.status()
+
+    def fid_of(name):
+        return next(f for f, r in app.files.items() if r[0].endswith(os.sep + name))
+
+    def state(lib, name):
+        row = lib.texts.db.execute("select state from docs where fid=?", (fid_of(name),)).fetchone()
+        return row and row[0]
+
+    app.state["roots"] = [str(folder)]
+    app.scan(app.state["roots"])
+    lib = Library()
+    lib.refresh()
+    info = read_all(lib)
+    import docread
+    indexed = [p for p in folder.rglob("*") if p.suffix[1:].lower() in docread.INDEXED]
+    assert info["done"] == len(indexed) == info["total"], (info, len(indexed))
+    assert matches(lib, "periwinkle") == {"wide.txt"}
+    assert matches(lib, "cafe") == {"notes.txt", "report.docx", "three.pdf", "menu.rtf"}, matches(lib, "cafe")
+    assert matches(lib, "pelic*") == {"deck.pptx"} and matches(lib, '"quiet albatross"') == {"book.epub"}
+    assert state(lib, "three.pdf") == textindex.READ and state(lib, "locked.pdf") == textindex.UNREADABLE
+    assert state(lib, "huge.txt") == textindex.SKIPPED and state(lib, "bomb.docx") == textindex.UNREADABLE
+    assert state(lib, "script.js") is None, "types that are not searchable are never read"
+    body = lib.texts.db.execute("select body from pages limit 1").fetchone()[0]
+    assert isinstance(body, bytes), "page text is stored compressed"
+
+    check_text_search(lib, folder, read_all)
+
+    # Nothing changed: nothing is read again, including the unreadable and skipped files.
+    assert read_all(lib)["total"] == 0
+    # One edited file is read again, alone.
+    time.sleep(1.1)
+    with open(files["notes.txt"], "a", encoding="utf8") as f:
+        f.write("Added later: hippopotamus\n")
+    app.scan(app.state["roots"])
+    lib.refresh()
+    info = read_all(lib)
+    assert info["total"] == 1 and matches(lib, "hippopotamus") == {"notes.txt"}, info
+    # A moved file keeps its text without being read again.
+    (folder / "Archive").mkdir()
+    os.rename(files["report.docx"], folder / "Archive" / "report.docx")
+    os.rename(files["book.epub"], folder / "novel.epub")
+    app.scan(app.state["roots"])
+    assert app.status["moved"] == 2, app.status
+    lib.refresh()
+    assert read_all(lib)["total"] == 0, "moved documents are not read again"
+    assert matches(lib, "marmalade") == {"report.docx"} and matches(lib, "albatross") == {"novel.epub"}, matches(lib, "albatross")
+    os.rename(folder / "Archive" / "report.docx", files["report.docx"])
+    os.rename(folder / "novel.epub", files["book.epub"])
+    # A removed file's text is dropped.
+    gone = folder / "gone.md"
+    gone.write_text("Temporary narwhal", encoding="utf8")
+    app.scan(app.state["roots"])
+    lib.refresh()
+    read_all(lib)
+    assert matches(lib, "narwhal") == {"gone.md"}
+    gone_fid = fid_of("gone.md")
+    gone.unlink()
+    app.scan(app.state["roots"])
+    lib.refresh()
+    read_all(lib)
+    assert not lib.texts.db.execute("select 1 from pages where fid=?", (gone_fid,)).fetchone()
+    assert gone_fid not in lib.texts.known
+    # Pause holds reading; resume continues.
+    lib.texts.forget([fid_of("wide.txt")])
+    lib.pauseReading(True)
+    lib.queue_documents()
+    time.sleep(1.5)
+    assert lib.text_reader.status()["done"] == 0 and lib.text_reader.busy, "paused"
+    lib.pauseReading(False)
+    wait(lambda: not lib.text_reader.busy, "reading after resume")
+    assert matches(lib, "periwinkle") == {"wide.txt"}
+    lib.shutdown()
+
+    # Deleted text.db: everything is read again. Damaged text.db: set aside and rebuilt.
+    text_db = app.home / "text.db"
+    for suffix in ("", "-wal", "-shm"):
+        if os.path.exists(str(text_db) + suffix):
+            os.remove(str(text_db) + suffix)
+    lib = Library()
+    lib.refresh()
+    assert read_all(lib)["done"] == len(indexed) - 0
+    lib.shutdown()
+    text_db.write_bytes(b"not a database" * 100)
+    lib = Library()
+    assert lib.texts.ok and list(app.home.glob("text.db.damaged-*"))
+    lib.refresh()
+    assert read_all(lib)["done"] == len(indexed)
+    lib.shutdown()
+    # A newer text.db is left alone and content search is off, with a notice.
+    db = sqlite3.connect(text_db)
+    db.execute("pragma user_version=99")
+    db.commit()
+    db.close()
+    lib = Library()
+    assert not lib.texts.ok and "newer" in lib.textStatus()["problem"]
+    lib.shutdown()
+    os.remove(text_db)
+    # Budget: a full index reads nothing more and says so.
+    small = textindex.TextIndex(app.home / "small.db", budget=1)
+    worker = textindex.Worker(small, app.checked_path)
+    worker.want([(fid_of("notes.txt"), "txt", 1, 1)])
+    deadline = time.monotonic() + 10
+    while not worker.full and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert worker.full and not worker.busy and not small.known
+    worker.shutdown()
+    small.close()
+    print("Phase 4 index OK: read once, edits re-read alone, moves kept, removals dropped, pause, rebuild, budget")
+
+
+def check_text_search(lib, folder, read_all):
+    """The search box finds words inside documents, after name matches, with where and a safe snippet."""
+    import textindex
+
+    def search(term, section="Home", ext="", label=""):
+        """Like the window: name matches come at once; document matches when the search thread is done."""
+        result = lib.query(section, term, label, ext, "", 0, 200)
+        if result["pending"]:
+            ready = []
+            lib.contentReady.connect(lambda: ready.append(1))
+            wait(lambda: ready, "content search")
+            result = lib.query(section, term, label, ext, "", 0, 200)
+            assert not result["pending"]
+        rows = result["rows"]
+        assert all("snippet" in r and "where" in r for r in rows), "every row has the same keys"
+        return rows
+
+    def names(rows):
+        return [r["name"] for r in rows]
+
+    first = lib.query("Home", "zzperiwinkle", "", "", "", 0, 60)
+    assert first["pending"] and first["total"] == 0, "document matches never hold up the name matches"
+    rows = search("periwinkle")
+    assert names(rows) == ["wide.txt"] and "<b>periwinkle</b>" in rows[0]["snippet"] and rows[0]["where"] == ""
+    rows = search("pelic")                                     # typing: the last word is a prefix
+    assert names(rows) == ["deck.pptx"] and rows[0]["where"] == "Slide 2", rows
+    assert "<b>pelican</b>" in rows[0]["snippet"]
+    rows = search("zebra")
+    assert names(rows) == ["three.pdf"] and rows[0]["where"] == "p. 3"
+    rows = search("Northwind")
+    assert rows[0]["where"] == "Sheet: Budget"
+    rows = search("report")                                    # name first, and never listed twice
+    assert names(rows)[0] == "report.docx" and names(rows).count("report.docx") == 1
+    assert rows[0]["snippet"] == "", "name matches show their usual caption"
+    assert set(names(search("cafe"))) == {"notes.txt", "report.docx", "three.pdf", "menu.rtf"}
+    assert names(search("cafe", ext="pdf")) == ["three.pdf"]
+    assert names(search("periwinkle", section="Documents")) == ["wide.txt"]
+    assert search("periwinkle", section="Music") == []
+    assert names(search('"quiet albatross"')) == ["book.epub"] and search('"albatross quiet"') == []
+    for hostile in ('NEAR(cafe', 'cafe AND', '"', '*', 'col:umn', "') OR 1=1 --", "\\", "a" * 500):
+        search(hostile)                                        # never raises, whatever is typed
+    # Snippets are escaped: document text can never inject markup into the window.
+    (folder / "markup.txt").write_text("Watch <b>this</b> & <img src=x> quokka here", encoding="utf8")
+    app.scan(app.state["roots"])
+    lib.refresh()
+    read_all(lib)
+    rows = search("quokka")
+    assert "&lt;b&gt;this&lt;/b&gt; &amp; &lt;img" in rows[0]["snippet"] and "<img" not in rows[0]["snippet"]
+    (folder / "markup.txt").unlink()
+    app.scan(app.state["roots"])
+    lib.refresh()
+    read_all(lib)
+    # Incremental name search gives exactly what a full search gives.
+    for typed in ("t", "tx", "txt", "tx", "r", "re", "rep", "repo"):
+        quick = names(search(typed))
+        lib.last_search = None
+        assert quick == names(search(typed)), typed
+    # Helpers: accents fold one-to-one; snippets centre on the match.
+    assert textindex.fold("Crème Brûlée ÉCOLE") == "creme brulee ecole"
+    text = "word " * 300 + "the hidden needle is here " + "word " * 300
+    assert "<b>needle</b>" in textindex.snippet(text, textindex.parse("needle"))
+    assert textindex.parse('cafe "big deal" bud') == [(["cafe"], False), (["big", "deal"], False), (["bud"], True)]
+    assert textindex.fts_query(textindex.parse('x" OR "y')) == '"x" "OR" "y"*'
+    print("Phase 4 search OK: content hits after names, where labels, filters, safe queries and snippets")
 
 
 PHASES = {name[6:]: fn for name, fn in globals().items() if name.startswith("phase_") and callable(fn)}

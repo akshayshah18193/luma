@@ -259,6 +259,100 @@ grab("pdf")
 assert w.findChild(QObject,"pdf").property("pageCount")==1
 viewer.close()
 QTest.qWait(300)
+# PDF reader: toolbar, outline, find with a count, the remembered page and Continue reading.
+import docfixtures
+docfixtures.pdf(root/"Atlas.pdf", pages=("First page aardvark", "Second page café", "Third page zebra"))
+assert not lib.change("scan")
+wait_scan()
+w.reload()
+w.go(4)
+def open_doc(name):
+    idx=next(i for i,v in enumerate(lib.results) if v["name"]==name)
+    w.openAt(idx)
+open_doc("Atlas.pdf")
+wait_until(lambda: w.findChild(QObject,"pdfView") is not None)
+pdf_view=w.findChild(QObject,"pdfView")
+wait_until(lambda: pdf_view.property("pageCount")==3)
+QTest.qWait(400)
+outline=w.findChild(QObject,"outline")
+assert outline.property("visible") and outline.property("rows")==3, outline.property("rows")
+assert w.findChild(QObject,"pageCount").property("text")=="of 3"
+w.findChild(QObject,"findField").setProperty("text","zebra")
+wait_until(lambda: w.findChild(QObject,"finder").property("count")==1)
+pdf_view.findNext(1)
+QTest.qWait(500)
+assert w.findChild(QObject,"findCount").property("text")=="1 of 1"
+assert pdf_view.property("currentPage")==2, pdf_view.property("currentPage")
+grab("pdf_find")
+pdf_view.goPage(1)
+QTest.qWait(400)
+assert pdf_view.property("currentPage")==1
+pdf_fid=pdf_view.property("fid")
+viewer.close()
+QTest.qWait(300)
+assert lib.readingAt(pdf_fid)==1, "the page is remembered when the PDF closes"
+w.go(0)
+QTest.qWait(300)
+shelf=next(s for s in w.property("shelves") if s["key"]=="reading")
+assert [r["name"] for r in shelf["rows"]]==["Atlas.pdf"] and abs(shelf["rows"][0]["progress"]-2/3)<1e-6
+w.go(4)
+open_doc("Atlas.pdf")
+wait_until(lambda: w.findChild(QObject,"pdfView") is not None)
+pdf_view=w.findChild(QObject,"pdfView")
+wait_until(lambda: pdf_view.property("pageCount")==3)
+QTest.qWait(500)
+assert pdf_view.property("currentPage")==1, "reopens at the remembered page"
+pdf_view.setZoom(2)
+QTest.qWait(300)
+assert w.findChild(QObject,"zoomLevel").property("text")=="200%"
+pdf_view.setZoom(1)
+viewer.close()
+QTest.qWait(300)
+# Opened from a search hit inside the PDF: lands on the hit's page with find filled in.
+lib.queue_documents()
+wait_until(lambda: not lib.text_reader.busy)
+w.go(0)
+w.findChild(QObject,"searchField").setProperty("text","zebra")
+w.updateResults(False)
+wait_until(lambda: [r["name"] for r in lib.results]==["Atlas.pdf"])
+QTest.qWait(200)
+w.openAt(0)
+wait_until(lambda: w.findChild(QObject,"pdfView") is not None)
+pdf_view=w.findChild(QObject,"pdfView")
+wait_until(lambda: pdf_view.property("pageCount")==3)
+QTest.qWait(600)
+assert w.findChild(QObject,"findField").property("text")=="zebra"
+assert pdf_view.property("currentPage")==2, pdf_view.property("currentPage")
+viewer.close()
+QTest.qWait(300)
+w.findChild(QObject,"searchField").setProperty("text","")
+w.updateResults(False)
+QTest.qWait(300)
+assert w.findChild(QObject,"pdfView") is None
+(root/"Atlas.pdf").rename(root/"Atlas renamed.pdf")      # a closed PDF is not held open: it can be renamed
+(root/"Atlas renamed.pdf").unlink()
+assert not lib.change("scan")
+wait_scan()
+w.reload()
+# Search inside documents: a card found by its contents shows the words around the match.
+lib.queue_documents()
+wait_until(lambda: not lib.text_reader.busy)
+w.go(0)
+field=w.findChild(QObject,"searchField")
+field.setProperty("text","content")
+w.updateResults(False)
+wait_until(lambda: [r["name"] for r in lib.results]==["Project notes.txt"])   # arrives from the search thread
+QTest.qWait(300)
+def items_named(item, name):
+    for child in item.childItems():
+        if child.objectName()==name:
+            yield child
+        yield from items_named(child, name)
+lines=[o for o in items_named(w.contentItem(),"snippet") if o.property("visible")]
+assert lines and "<b>" in lines[0].property("text") and "content" in lines[0].property("text").lower(), [o.property("text") for o in lines]
+grab("search_inside")
+field.setProperty("text","")
+w.updateResults(False)
 w.resize(690,580)
 w.go(1)
 grab("narrow")

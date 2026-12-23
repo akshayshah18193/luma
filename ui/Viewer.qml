@@ -14,6 +14,7 @@ Panel {
     padding:theater?0:12
     closePolicy:theater?Popup.NoAutoClose:Popup.CloseOnEscape|Popup.CloseOnPressOutside
     background:Rectangle { radius:theater?0:20; color:theater?"black":"#181d27"; border.color:theater?"transparent":"#334054" }
+    onAboutToHide: if (pdfLoader.item) pdfLoader.item.remember()
     onClosed:{
         saveVideoProgress(); upNext.stop(); pendingResume=0; video.resumedFrom=""
         subs=[]; subIndex=-1; cue=""; nextUp=({}); slideshow=false; showFacts=false
@@ -47,6 +48,13 @@ Panel {
     Shortcut { sequences:["Space","K"]; enabled:viewer.playingVideo && !(win.activeFocusItem instanceof AbstractButton); onActivated:togglePlay(video) }
     Shortcut { sequence:"F"; enabled:viewer.playingVideo; onActivated:setTheater(!theater) }
     Shortcut { sequence:"M"; enabled:viewer.opened; onActivated:silent=!silent }
+    readonly property bool readingPdf:opened && file.ext==="pdf" && !!pdfLoader.item
+    Shortcut { sequences:[StandardKey.Find]; enabled:viewer.readingPdf; onActivated:pdfLoader.item.find() }
+    Shortcut { sequences:["F3","Ctrl+G"]; enabled:viewer.readingPdf; onActivated:pdfLoader.item.findNext(1) }
+    Shortcut { sequences:["Shift+F3","Ctrl+Shift+G"]; enabled:viewer.readingPdf; onActivated:pdfLoader.item.findNext(-1) }
+    Shortcut { sequences:["Ctrl+=","Ctrl++"]; enabled:viewer.readingPdf; onActivated:pdfLoader.item.setZoom(pdfLoader.item.zoom*1.2) }
+    Shortcut { sequence:"Ctrl+-"; enabled:viewer.readingPdf; onActivated:pdfLoader.item.setZoom(pdfLoader.item.zoom/1.2) }
+    Shortcut { sequence:"Ctrl+0"; enabled:viewer.readingPdf; onActivated:pdfLoader.item.setZoom(1) }
     Shortcut { sequence:"Esc"; enabled:theater; onActivated:{ if (slideshow) slideshow=false; setTheater(false) } }
     contentItem:ColumnLayout {
         RowLayout {
@@ -203,29 +211,23 @@ Panel {
                     }
                 }
             }
-            PdfDocument { id:pdf; objectName:"pdf"; source:file.ext==="pdf"?fileUrl:"" }
-            ListView {
-                visible:file.ext==="pdf"; anchors.fill:parent; clip:true; spacing:12
-                model:pdf.pageCount
-                onModelChanged:positionViewAtBeginning()
-                delegate:Rectangle {
-                    id:paper; color:"white"
-                    required property int index
-                    property size points:pdf.pagePointSize(index)
-                    width:ListView.view.width-14
-                    height:width*points.height/Math.max(1,points.width)
-                    PdfPageImage {
-                        anchors.fill:parent
-                        document:pdf; currentFrame:paper.index; asynchronous:true
-                        sourceSize.width:Math.min(2400,width*Screen.devicePixelRatio)
-                        fillMode:Image.PreserveAspectFit
-                    }
+            // The reader exists only while a PDF is open: Qt keeps a PDF file locked until its document object
+            // is destroyed, and a locked file could not be renamed or deleted while Luma runs.
+            Loader {
+                id:pdfLoader; anchors.fill:parent
+                active:viewer.visible && file.ext==="pdf"
+                sourceComponent:PdfViewer {
+                    objectName:"pdfView"
+                    source:file.ext==="pdf"?fileUrl:""
+                    fid:file.ext==="pdf"?(file.fid||""):""
+                    // Opened from a search hit inside this PDF: find the search text, starting on the hit's page.
+                    hitText:file.snippet?search.text:""
+                    hitPage:file.snippet && (file.where||"").startsWith("p. ")?parseInt(file.where.slice(3))-1:-1
                 }
-                ScrollBar.vertical:ScrollBar {}
             }
             Caption {
                 anchors.centerIn:parent
-                visible:(photo.visible && photo.status===Image.Error) || (screen.visible && video.error!==MediaPlayer.NoError) || (file.ext==="pdf" && pdf.status===PdfDocument.Error)
+                visible:(photo.visible && photo.status===Image.Error) || (screen.visible && video.error!==MediaPlayer.NoError) || (file.ext==="pdf" && !!pdfLoader.item && pdfLoader.item.document.status===PdfDocument.Error)
                 text:"Unsupported or unreadable file. Copy its path to open locally."
             }
             ScrollView {
