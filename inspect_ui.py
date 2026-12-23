@@ -387,6 +387,19 @@ heads=[o.property("text") for o in items_named(w.contentItem(),"previewHeading")
 assert "Quarterly report" in heads and "Outlook nightjar" in heads, heads
 assert list(items_named(w.contentItem(),"previewTable"))
 grab("document_flow")
+# Open in app: asks first, then hands the file to Windows (recorded here, so no app starts).
+launched=[]
+lib.launch=lambda url: launched.append(url.toLocalFile()) or True
+from PySide6.QtCore import QMetaObject
+QMetaObject.invokeMethod(w.findChild(QObject,"openExternal"),"click")
+QTest.qWait(300)
+ask=w.findChild(QObject,"openAsk")
+assert ask.property("visible") and ask.property("kind")=="Word document" and not launched
+grab("open_in_app")
+QMetaObject.invokeMethod(w.findChild(QObject,"openConfirm"),"click")
+QTest.qWait(300)
+assert not ask.property("visible") and [os.path.basename(p) for p in launched]==["Report.docx"], launched
+assert viewer.property("visible"), "the viewer stays open"
 viewer.close()
 QTest.qWait(300)
 # Opened from a search hit on the second sheet, the preview shows that sheet.

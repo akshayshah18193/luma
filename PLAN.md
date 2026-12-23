@@ -12,7 +12,7 @@ Last updated: 2026-12-23. Phase 3 is built on branch `phase-3-durable`; phases 4
 | 2 | 0.7 | Live folders and a lighter app | Shipped |
 | 3 | 0.8 | Nothing gets lost: version control, file identity across renames, playlists and queue | Shipped: v0.8.0 on GitHub |
 | R | - | Git, GitHub and release pipeline: see RELEASE_PLAN.md | Pipeline live, v0.8.0 published; ruleset not applied yet |
-| 4 | 0.9 | Documents you can find: full-text search and better document viewers | In progress: steps 1 to 5 of 7 done |
+| 4 | 0.9 | Documents you can find: full-text search and better document viewers | In progress: steps 1 to 6 of 7 done |
 | 5 | 0.10 | Courses: lessons, progress, bookmarks and notes | Planned |
 | 6 | 0.11 | Polish: picture-in-picture, codec messages, more photo dates, artist pictures | Planned |
 | 7 | 0.12 | Storage insight: duplicates and space, report only | Planned |
@@ -94,7 +94,7 @@ Phases 1 and 2 are covered by `test_upgrade.py`, in the sections headed `# Phase
 | 3. Search | Done | Safe query building, content hits after name matches with where and snippet, incremental name search, `bench_text.py`. Budget decision below: content search runs on its own thread. UI test shows the snippet on a card. |
 | 4. PDF viewer | Done | `ui/PdfViewer.qml`: page field, prev/next, zoom (buttons, Ctrl+wheel, Ctrl+= / - / 0), fit width or page, outline panel, find with match count, highlight and F3 / Shift+F3. Remembers the page (activity schema 3, backup `activity.db.bak-2`) and reopens there; opened from a search hit it starts at the hit. Home has Continue reading with % read. Tests: 2 -> 3 upgrade, reading places, UI test drives all of it. |
 | 5. Office previews | Done | `docread.preview` returns flow blocks (headings from styles.xml names or English ids, paragraphs, tables) for Word, ODT, RTF and EPUB; a grid per sheet with cell places, numbers and dates for xlsx, ods and csv (200 rows x 50 columns); slide cards with titles and notes for pptx and odp; rough text with a label for doc, xls and ppt. Prepared on its own thread ("Opening..."), last 6 cached. `ui/DocPreview.qml` exists only while a document is open. A search hit opens its sheet or slide. Tests: preview checks in phase 4, UI test drives grid, tabs, slides, headings and a hit on the second sheet. |
-| 6. Open with default app | Waiting for the user's answer | Skipped until approved; Copy path stays the way out. |
+| 6. Open with default app | Done | Approved by the user ("start implementing pending steps"). `opener.py`: document types only; refuses Office macros (vbaProject.bin, OLE VBA storage), OpenDocument Basic and scripts, RTF embedded objects, PDF JavaScript and launch actions. "Open in app" in the document viewer asks first, naming the type; the check runs again just before `QDesktopServices.openUrl` on a `checked_path`. Tests: allowed and refused fixtures; UI test confirms and records the launch. |
 | 7. Docs, 0.9.0, Build | | |
 
 Found while building steps 1 and 2 (also in the decisions log):
@@ -376,6 +376,6 @@ OCR for screenshots and scanned PDFs, local semantic search, face grouping with 
 1. Settled: phase order approved by starting phase 3.
 5. Settled: phase 3 merged to `main` as PR #1 by the user.
 2. Done: `git init`. Still open: move old ZIPs, logs and screenshots into `archive/` (not deleted)? Git already ignores them.
-3. Should "Open with default app" exist (phase 4, step 6), or should Copy path stay the only way out?
+3. Settled 2026-12-23: "Open with default app" built in phase 4 step 6 (the user said to implement the pending steps), with confirmation and code checks.
 6. Phase 4: is 1 GB a good default budget for text.db (the searchable text of documents)?
 4. Phase 8 installer: portable ZIP only, or also a per-user installer, which adds a build tool?

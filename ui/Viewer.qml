@@ -73,6 +73,14 @@ Panel {
                 contentItem:Glyph { text:parent.symbol; color:file.fav?"#ff6b8b":"#f5f7fa"; horizontalAlignment:Text.AlignHCenter; verticalAlignment:Text.AlignVCenter }
                 onClicked:toggleFavorite(file)
             }
+            ActionButton {
+                objectName:"openExternal"; text:"Open in app"; visible:file.section==="Documents"
+                onClicked:{
+                    let c=library.openCheck(file.fid||"")
+                    if (c.ok) openAsk.ask(file.fid, file.name||file.title||"", c.kind)
+                    else notice(c.reason)
+                }
+            }
             ActionButton { text:"Show in folder"; onClicked:{let e=library.reveal(file.fid||""); if(e)notice(e)} }
             ActionButton { text:"Copy path"; onClicked:{library.copy(file.path);notice("Path copied")} }
             IconBtn { symbol:"\uE711"; hint:"Close  (Esc)"; onClicked:viewer.close() }
@@ -334,6 +342,31 @@ Panel {
                 model:["Automatic"].concat(info.sections[file.section]||[])
                 currentIndex:Math.max(0,model.indexOf(file.override))
                 onActivated:i=>{if(change("label",i?model[i]:"",file.fid))viewer.close()}
+            }
+        }
+    }
+    Panel {
+        id:openAsk; objectName:"openAsk"
+        property string fid:""
+        property string name:""
+        property string kind:""
+        title:"Open in another app?"
+        function ask(f, n, k) { fid=f; name=n; kind=k; open() }
+        contentItem:ColumnLayout {
+            spacing:14
+            Caption {
+                Layout.fillWidth:true; wrapMode:Text.Wrap; elide:Text.ElideNone; font.pixelSize:14
+                text:"\u201C"+openAsk.name+"\u201D will open in the app Windows uses for a "+openAsk.kind+". "
+                    +"Luma found no macros or scripts in it, but from there that app decides what the file can do. "
+                    +"Open only files you trust."
+            }
+            RowLayout {
+                Item { Layout.fillWidth:true }
+                ActionButton { text:"Cancel"; onClicked:openAsk.close() }
+                Primary {
+                    objectName:"openConfirm"; text:"Open"
+                    onClicked:{ openAsk.close(); let e=library.openExternally(openAsk.fid); if(e)notice(e) }
+                }
             }
         }
     }

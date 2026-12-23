@@ -761,6 +761,7 @@ def phase_4():
 
     print("Phase 4 readers OK:", len(expected), "types read, refusals clean, files never held")
     check_previews(folder, files)
+    check_opener(folder, files)
     check_text_index(folder, files)
     before.pop("notes.txt")                                  # the test edits this one itself
     after = {n: hashlib.sha256(p.read_bytes()).hexdigest() for n, p in files.items() if n in before}
@@ -820,6 +821,40 @@ def check_previews(folder, files):
     big.unlink()
     long_doc.unlink()
     print("Phase 4 previews OK: headings, tables, sheets with dates, slides with notes, refusals and limits")
+
+
+def check_opener(folder, files):
+    """Open in app: documents only, refused when they visibly carry code, and asked again just before."""
+    import zipfile
+    import opener
+    for name in ("report.docx", "budget.xlsx", "deck.pptx", "garden.odt", "talk.odp", "book.epub",
+                 "menu.rtf", "three.pdf", "minutes.doc", "notes.txt", "table.csv"):
+        ok, kind, reason = opener.check(files[name])
+        assert ok and kind and not reason, (name, reason)
+    assert opener.check(files["report.docx"])[1] == "Word document"
+    assert not opener.check(files["script.js"])[0]
+    bad = {}
+    bad["macro.docx"] = folder / "macro.docx"
+    with zipfile.ZipFile(files["report.docx"]) as src, zipfile.ZipFile(bad["macro.docx"], "w") as z:
+        for n in src.namelist():
+            z.writestr(n, src.read(n))
+        z.writestr("word/vbaProject.bin", b"\0" * 64)
+    bad["basic.odt"] = folder / "basic.odt"
+    with zipfile.ZipFile(files["garden.odt"]) as src, zipfile.ZipFile(bad["basic.odt"], "w") as z:
+        for n in src.namelist():
+            z.writestr(n, src.read(n))
+        z.writestr("Basic/Standard/Module1.xml", "<x/>")
+    bad["macro.xls"] = folder / "macro.xls"
+    bad["macro.xls"].write_bytes(b"\xd0\xcf\x11\xe0" + b"\0" * 100 + "_VBA_PROJECT_CUR".encode("utf-16-le") + b"\0" * 100)
+    bad["script.pdf"] = folder / "script.pdf"
+    bad["script.pdf"].write_bytes(files["three.pdf"].read_bytes().replace(b"/Type /Catalog", b"/Type /Catalog /OpenAction << /S /JavaScript /JS (app.alert(1)) >>"))
+    bad["object.rtf"] = folder / "object.rtf"
+    bad["object.rtf"].write_bytes(b"{\\rtf1 Hello {\\object\\objemb {\\*\\objdata 0105}}}")
+    for name, path in bad.items():
+        ok, _, reason = opener.check(path)
+        assert not ok and reason, name
+        path.unlink()
+    print("Phase 4 open in app OK: documents allowed, macros, scripts, embedded objects and other types refused")
 
 
 def check_reading_places():

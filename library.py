@@ -5,13 +5,14 @@ import time
 import threading
 from pathlib import Path
 
-from PySide6.QtGui import QImage, QImageReader, QGuiApplication
+from PySide6.QtGui import QImage, QImageReader, QGuiApplication, QDesktopServices
 from PySide6.QtCore import QObject, Slot, Signal, QUrl, QTimer
 from PySide6 import QtQuick, QtMultimedia
 
 import app
 import docread
 import meta as metadata
+import opener
 import textindex
 import watch
 import subtitles as subtitle_files
@@ -191,6 +192,34 @@ class Library(QObject, Views, PlayQueue, Playlists):
             return ""
         except (KeyError, OSError, ValueError, RuntimeError):
             return "File unavailable. Reconnect the drive and rescan."
+
+    # Tests replace this, so no real app is started.
+    launch = staticmethod(QDesktopServices.openUrl)
+
+    @Slot(str, result="QVariantMap")
+    def openCheck(self, fid):
+        """Whether a document may be opened in its default app: {ok, kind, reason}."""
+        try:
+            path = app.checked_path(fid)
+        except (KeyError, OSError, ValueError, RuntimeError):
+            return {"ok": False, "kind": "", "reason": "File unavailable. Reconnect the drive and rescan."}
+        ok, kind, reason = opener.check(path)
+        return {"ok": ok, "kind": kind, "reason": reason}
+
+    @Slot(str, result=str)
+    def openExternally(self, fid):
+        """Hand a document to its default app, after the window asked. Checked again here: the file may have
+        changed since the question. Returns "" or what went wrong."""
+        try:
+            path = app.checked_path(fid)
+        except (KeyError, OSError, ValueError, RuntimeError):
+            return "File unavailable. Reconnect the drive and rescan."
+        ok, _, reason = opener.check(path)
+        if not ok:
+            return reason
+        if not self.launch(QUrl.fromLocalFile(str(path))):
+            return "Windows has no app set to open this type of file."
+        return ""
 
     @Slot()
     def flush(self):
