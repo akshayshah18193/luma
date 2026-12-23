@@ -4,6 +4,8 @@ name: checks
 
 on:
   pull_request:
+  push:
+    branches-ignore: [main]     # main is checked by release.yml
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -60,6 +62,12 @@ jobs:
         run: |
           python -m venv .venv
           .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+      - name: Build luma_eq.dll from equalizer.c (the equalizer tests load it)
+        shell: cmd
+        run: call CompileEQ.bat && if not exist luma_eq.dll exit /b 1
       - name: Install ffmpeg (video seek and embedded art checks)
         run: choco install ffmpeg -y --no-progress
       - name: Legacy API check

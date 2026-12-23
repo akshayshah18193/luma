@@ -2,6 +2,8 @@ import os,tempfile
 profile=tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
 os.environ.update(LOCALAPPDATA=profile.name,QT_QPA_PLATFORM="offscreen",QT_QUICK_BACKEND="software")
 from desktop import *
+import ci
+ci.install("inspect_ui")
 from PySide6.QtCore import qInstallMessageHandler
 qInstallMessageHandler(lambda t,c,m: print(m))
 gui=QGuiApplication([])

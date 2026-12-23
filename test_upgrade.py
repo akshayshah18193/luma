@@ -18,6 +18,7 @@ os.environ["LOCALAPPDATA"] = PROFILE.name
 BASE = Path(PROFILE.name).resolve()
 
 import app                                          # noqa: E402  (reads LOCALAPPDATA on import)
+import ci                                           # noqa: E402
 from desktop import Library                         # noqa: E402
 from PySide6.QtCore import QCoreApplication, QBuffer, QIODevice  # noqa: E402
 from PySide6.QtGui import QImage, QColor            # noqa: E402
@@ -693,6 +694,7 @@ def main(selected):
             PHASES[key]()
         except Exception:
             traceback.print_exc()
+            ci.annotate(f"test_upgrade phase {key}", traceback.format_exc())
             failed.append(key)
             print(f"--- phase {key} FAILED")
     print("All phases passed" if not failed else f"Failed phases: {', '.join(failed)}")
