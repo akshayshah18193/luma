@@ -11,7 +11,7 @@ Last updated: 2026-12-23. Phase 3 is built on branch `phase-3-durable`; phases 4
 | 1 | 0.6 | Photos, albums and episodes | Shipped |
 | 2 | 0.7 | Live folders and a lighter app | Shipped |
 | 3 | 0.8 | Nothing gets lost: version control, file identity across renames, playlists and queue | Built, packaged and tested; not merged |
-| 4 | 0.9 | Documents you can find: full-text search and better document viewers | Planned |
+| 4 | 0.9 | Documents you can find: full-text search and better document viewers | Planned in detail, not started |
 | 5 | 0.10 | Courses: lessons, progress, bookmarks and notes | Planned |
 | 6 | 0.11 | Polish: picture-in-picture, codec messages, more photo dates, artist pictures | Planned |
 | 7 | 0.12 | Storage insight: duplicates and space, report only | Planned |
@@ -83,46 +83,151 @@ Phases 1 and 2 are covered by `test_upgrade.py`, in the sections headed `# Phase
 
 **Goal:** typing a word that appears inside a document finds it, and opening a document is pleasant enough that people stop reaching for another app.
 
-### 4.1 Text extraction (background, read-only)
-- Add `textindex.py` with a rebuildable `%LOCALAPPDATA%\LumaLocal\text.db`. It uses SQLite FTS5 with `unicode61 remove_diacritics 2`; FTS5 is confirmed available in the bundled SQLite 3.45.3.
-- Extract text from:
-  - txt, md, csv, json and log files;
-  - docx, xlsx and pptx (zip XML, extending `app.preview`);
-  - odt, ods and odp (`content.xml`);
-  - rtf, with control words stripped;
-  - pdf, using `QPdfDocument.getAllText` page by page (confirmed in PySide6 6.12.1), with page numbers kept.
-- Limits:
+**Status:** planned in detail on 2026-12-23. Not started. Branch `phase-4-documents`, made from wherever phase 3 ends up (`master` after the merge, otherwise `phase-3-durable`).
+
+### 4.0 What was measured before planning
+
+| Question | Finding | Consequence |
+|---|---|---|
+| Can PDFs be read off the main thread? | `QPdfDocument.load` and `getAllText(page)` work on a Python worker thread: 50 pages in 355 ms (about 7 ms a page). Accents survive (`café`). | No new dependency. One worker thread. |
+| Does FTS5 handle accents and prefixes? | `unicode61 remove_diacritics 2` matches `cafe` to `café`; `resum*` works. | Users never need to type accents. |
+| How big is a full FTS5 index? | Normal FTS5 with prefix indexes: 511 MB for 214 M characters (2.4 bytes per character). | Too big. Not used. |
+| A leaner layout? | Contentless FTS5 (`content=''`, `contentless_delete=1`, no prefix index) plus page text zlib-compressed in a plain table: 181 MB for the same text (0.85 bytes per character). Queries with snippets built in Python: 11 to 18 ms for words, 13 ms for a prefix, 41 ms for a phrase (50 hits). | This layout is chosen. Real text compresses better than the random test text, so real files will be smaller. |
+| Index maintenance? | `INSERT INTO words(words) VALUES('optimize')` took about 9 minutes on that index. | Never run optimize. Rely on automerge and, when idle, short `merge` steps of at most 0.2 s. |
+| Is search already within budget? | Name search on 100,000 files: 24 to 35 ms between runs (0.7 and 0.8 alike). Search waits for a 160 ms pause in typing. | Make name search incremental (4.4), so that name and content search together stay under 30 ms. |
+| Can QML show PDF outlines and find? | QtQuick.Pdf 6.12 provides `PdfBookmarkModel`, `PdfSearchModel` and `PdfPageNavigator`. `PdfMultiPageView` opens web links with `Qt.openUrlExternally`. | Build on the models in our own view; do not use `PdfMultiPageView`. Links stay inactive. |
+
+### 4.1 text.db (rebuildable)
+
+`%LOCALAPPDATA%\LumaLocal\text.db`, owned by a new `textindex.py`. Deleting it only means documents are read again. Damaged: renamed `text.db.damaged-<time>` and rebuilt. Newer schema: left alone, and content search is off with a notice.
+
+```sql
+CREATE TABLE docs(fid TEXT PRIMARY KEY, size INTEGER, modified INTEGER,
+                  state INTEGER,        -- 1 read, 2 unreadable or encrypted, 3 skipped (too big or wrong type)
+                  pages INTEGER, chars INTEGER, read_at INTEGER) WITHOUT ROWID;
+CREATE TABLE pages(id INTEGER PRIMARY KEY, fid TEXT NOT NULL, page INTEGER NOT NULL, body BLOB NOT NULL);
+CREATE INDEX pages_fid ON pages(fid);
+CREATE VIRTUAL TABLE words USING fts5(body, content='', contentless_delete=1,
+                                      tokenize='unicode61 remove_diacritics 2');   -- rowid = pages.id
+```
+
+- A "page" is a PDF page, a slide, a sheet, or about 10,000 characters of other text. It is the unit of a hit and of a snippet.
+- An entry is valid while `size` and `modified` match the index record. Edited files are read again; unchanged ones never are.
+- Moves (phase 3) call `textindex.rekey(moved)` from `Library.carry`, so a moved document is not read again.
+- Removed files: their rows are deleted when the library drops them, after a full scan or a live removal. Rows of files that are only offline are kept.
+- **Limits:**
   - skip files over 50 MB;
-  - keep at most 500,000 characters per file and 300 PDF pages;
-  - use one low-priority worker that pauses during scans, tag reading and video playback, and can also be paused by hand.
-- Key each entry on fid, size and modified time so only changed files are read again. Live changes and phase 3 moves feed the same queue; a move re-keys the entry rather than reading it again.
-- Never run macros or embedded content. Show extracted text as plain text only. Encrypted or damaged files are marked unreadable and skipped until they change.
+  - keep at most 200,000 characters per file and at most 300 PDF pages;
+  - total budget 1 GB of text.db by default. When it is full, the oldest-modified documents are not read, and the progress line says so.
 
-### 4.2 Search that looks inside
-- Home and Documents search combine the current path and tag match with FTS5 matches. Results found inside a file show a one-line snippet with the matching words highlighted, plus the page number for PDFs.
-- Support quoted phrases, and a prefix match on the last word so results update while typing.
-- Show a progress line such as "Reading documents 1,240 / 5,600".
+### 4.2 Extractors (`docread.py`, read-only, plain text only)
 
-### 4.3 Document viewer
-- **PDF:**
-  - page counter, jump-to-page box, and PgUp and PgDn;
-  - an outline panel from `QPdfBookmarkModel`;
-  - find with next and previous (`QPdfSearchModel`), opened at the search term when the PDF was opened from a search result;
-  - fit width, fit page, and + and - zoom;
-  - reopening a PDF returns to the last page, saved in activity.db.
-- **Word and ODT:** headings and paragraphs instead of flat text.
-- **Spreadsheets (xlsx, ods, csv):** a sheet tab bar and a real grid of the first 200 rows by 50 columns. Formulas show their cached values and are never evaluated.
-- **Presentations (pptx, odp):** one block per slide.
-- **.doc and .ppt (binary):** extract readable text runs best-effort, labeled as such.
-- Add a **Continue reading** row on Home from saved PDF positions.
-- "Open with default app" is offered only if the user approves it (see open questions). It would need a confirmation naming the file type and is never offered for `.docm`, `.xlsm`, `.pptm`, `.html` or `.svg`.
+| Types | Method |
+|---|---|
+| txt, md, csv | Read at most 400 KB; decode UTF-8, then UTF-16 (with BOM), then cp1252. |
+| docx | `word/document.xml`: paragraphs, with headings kept by `w:pStyle` (Heading1 to Heading6, Title) and table cells. |
+| xlsx | `xl/workbook.xml` sheet names, `sharedStrings.xml` and cell values (cached values only; formulas are never evaluated). One page per sheet. |
+| pptx | `ppt/slides/slideN.xml` in number order, one page per slide, plus notes when present. |
+| odt, ods, odp | `content.xml`: paragraphs and headings, tables and sheets, and draw pages as slides. |
+| rtf | A small parser that drops control words, groups such as `\fonttbl`, `\pict` and `\*` destinations, and keeps `\'xx` and `\u` characters. |
+| epub | Spine order from `content.opf`; text from each XHTML file with tags stripped; one page per chapter. |
+| pdf | `QPdfDocument`, one page per PDF page. Password-protected and damaged files get state 2. |
+| doc, xls, ppt (binary) | Best effort: runs of readable UTF-16LE and cp1252 text from the file, at least 4 characters long. The preview labels them "Rough text from an older format". |
+| log, json | Not indexed (noisy, and often hold tokens). Previews work as now. |
 
-### 4.4 Tests and benchmark
-- Generate fixtures in code: a PDF made with `QPdfWriter`, plus docx, xlsx, pptx, odt and rtf files, a password-protected file, a fake docx (random bytes) and a 0-byte file.
-- Check that words are found and that snippets and page numbers are correct; that editing one file re-reads only that file; that deleting text.db rebuilds it; and that a moved file keeps its text without being read again.
-- Benchmark 5,000 synthetic documents: extraction rate, text.db size, and search latency (target under 30 ms).
+Safety, shared by all extractors:
+- A zip budget of 20 MB uncompressed, checked before reading each member.
+- XML with a `<!DOCTYPE` is rejected, as now. XML is parsed with `iterparse` and elements are cleared as it goes.
+- No macro, script, embedded object or external link is ever loaded or followed.
+- Each file gets a time limit of 20 s on the worker. A file that fails or runs over gets state 2.
 
-**Done when:** these tests pass; `inspect_ui.py` renders the PDF outline, the spreadsheet grid and slide previews offscreen; the size budget holds.
+### 4.3 The reading worker
+
+- One Python thread that pauses while any of these is true: a scan is running, tags are being read, a video is playing, or the user pressed Pause. It reuses the `quiet()` idea from idle thumbnails, but an open document viewer does not pause it.
+- **Order:**
+  1. documents opened or shown in search right now;
+  2. recently modified documents, newest first;
+  3. the rest.
+- Live changes and rescans add changed documents to the queue. Removals and moves update text.db directly.
+- Progress line: "Reading documents · 1,240 of 5,600", with Pause and Resume, like the scan line. Reading stops cleanly when Luma closes; a half-read file is simply read again next time.
+- Writes go in batches of up to 25 pages per transaction. When idle it runs `merge` steps; it never runs `optimize`.
+
+### 4.4 Search
+
+- **Query handling:**
+  - the user's text is turned into a safe FTS5 query: each word is quoted, the last word gets `*` for prefix matching while typing, and text in double quotes stays a phrase;
+  - no FTS operators are exposed, so `AND`, `NEAR(` and similar typed in the box are treated as plain words.
+- **Results:**
+  - Home and Documents searches list file-name and tag matches first, as now, then documents that match only inside, ranked by `bm25`, at most 200;
+  - a hit from inside shows a one-line snippet in the card caption, with the words highlighted, built from the compressed page text, plus "p. 12" for PDFs and "Slide 4" or "Sheet: Budget" where it applies.
+- **Faster name search:** when the new text extends the previous one and nothing else changed, only the previous matches are filtered. This saves most of the cost while typing.
+- **Budget gate:** on the 5,000-document benchmark, name plus content search must stay under 30 ms at the median. If the content part alone goes over 20 ms, content hits move to a worker and arrive a moment later in a separate "Inside documents" group. The decision is recorded here when measured.
+
+### 4.5 Document viewer
+
+**PDF** (our own view built on QtQuick.Pdf models; `PdfMultiPageView` is not used):
+- A toolbar with "Page n of N", a jump-to-page box, PgUp and PgDn, Home and End, and Fit width, Fit page, + and - zoom (Ctrl+wheel).
+- An outline panel from `PdfBookmarkModel`, hidden when the PDF has none.
+- Find in document (Ctrl+F) with `PdfSearchModel`: result count, next and previous (F3 and Shift+F3), and highlights on the page.
+- Opening a PDF from a content hit starts find with the search text and jumps to the hit's page.
+- The page is remembered: activity.db schema 3 adds `reading(fid PRIMARY KEY, page, pages, updated)`. `Activity.carry` re-keys it on moves, and the schema 2 upgrade backup rule applies.
+- Links stay inactive, as in 0.8.
+
+**Office and OpenDocument preview** (`docread.preview(path)` returns blocks; QML draws them):
+- Word, ODT, RTF and epub: headings, paragraphs and tables, with a plain-text fallback.
+- xlsx, ods and csv: a sheet tab bar and a grid of the first 200 rows by 50 columns, with column letters and row numbers. Cells show cached values.
+- pptx and odp: one card per slide, with title and body text and notes when present.
+- Binary doc, xls and ppt: rough text with a clear label.
+- Rendering runs on the worker; the viewer shows "Opening..." and never blocks the window.
+
+**Home:** a **Continue reading** row from `reading`, with a progress bar showing the page fraction. It sits next to "Jump back in", and that row stops repeating files already in Continue reading.
+
+**Open with default app:** built only if the user says yes (open question 3). If yes: a confirmation that names the file type, never for `docm`, `xlsm`, `pptm`, `html`, `htm`, `svg`, `js` or any executable type, and opened with `QDesktopServices.openUrl` on a verified path.
+
+### 4.6 Tests and benchmark
+
+- `phase_4()` in test_upgrade.py, with fixtures generated in code:
+  - a 3-page PDF from `QPdfWriter`, plus a small hand-written PDF that has an outline (QPdfWriter cannot write one);
+  - docx, xlsx (2 sheets), pptx (3 slides with notes), odt, ods, odp, rtf (with `\u` and `\'e9`) and epub;
+  - a password-protected PDF, a "docx" made of random bytes, a zip bomb that must hit the budget, an XML file with a DOCTYPE, a 0-byte file and a 60 MB file that must be skipped.
+- **Checks:**
+  - words, accents, prefixes and phrases are found;
+  - snippets and page, slide and sheet labels are correct;
+  - editing one file re-reads only that file;
+  - a moved file keeps its text without being read again;
+  - deleting text.db rebuilds it;
+  - unreadable and oversized files are marked and skipped until they change;
+  - activity.db 2 to 3 migration with backup;
+  - source bytes are unchanged.
+- `inspect_ui.py`:
+  - a PDF with toolbar, outline and find (count and next);
+  - opening from a content hit lands on its page;
+  - the spreadsheet grid and slide cards render;
+  - Continue reading appears;
+  - screenshots of each are saved.
+- `bench_text.py`: 5,000 synthetic documents with a realistic size mix. It reports extraction rate, text.db size, search latency (name plus content, median and p95) and viewer open time.
+
+### 4.7 Work order (one commit each, tests green at each step)
+
+1. `docread.py` extractors with their unit checks.
+2. `textindex.py` (text.db, worker, rekey), wired into `Library.refresh`, `apply_delta` and `carry`, plus the progress line.
+3. Search: safe query building, content hits with snippets, incremental name search, and `bench_text.py` with the budget decision recorded here.
+4. PDF viewer: toolbar, outline, find, remembered page (activity schema 3) and Continue reading.
+5. Structured Office and OpenDocument previews.
+6. Open with default app, only if approved.
+7. README, CHANGELOG, version 0.9, PLAN.md outcome, Build.bat selftest and size check.
+
+### 4.8 Risks
+
+| Risk | Mitigation |
+|---|---|
+| A crafted file hangs or exhausts memory in a parser | Budgets, `iterparse`, 20 s limit per file, state 2 on failure, no retries until the file changes |
+| Reading competes with playback or browsing | Pauses as listed in 4.3, one thread, small batches |
+| text.db grows large | 1 GB budget, caps per file, compressed pages, contentless index |
+| PDFium in Qt crashes on a bad PDF, taking Luma down | If it happens in testing, move PDF reading into a short-lived child process (`Luma.exe --read-pdf`); decided at step 2 |
+| Content search makes typing slow | Budget gate and async fallback (4.4) |
+
+**Done when:** all of 4.6 passes; Build.bat's selftest passes; the packaged size grows by no more than 5 MB; median name plus content search is under 30 ms on the benchmark; and this file records the outcome.
 
 ---
 
@@ -228,6 +333,8 @@ OCR for screenshots and scanned PDFs, local semantic search, face grouping with 
 
 ## Decisions log
 
+- 2026-12-23: Phase 4 text index uses contentless FTS5 plus compressed page text (0.85 bytes per character measured, against 2.4 for a normal FTS5 table). FTS `optimize` is never run (9 minutes on a 181 MB index).
+
 - 2026-12-23: The original phase plan was never written down. It was reconstructed from CHANGELOG and test_upgrade.py. The user asked for a review and proposals saved in this file so context survives between sessions.
 - 2026-12-23: The user asked to plan all phases before implementing any. Durability (phase 3) was moved ahead of documents, because file ids are path hashes and every later phase stores more per-file user data.
 - 2026-12-23: Playlists keep their path-based format in library.json and are rewritten on moves, so older Luma versions can still read them.
@@ -242,5 +349,6 @@ OCR for screenshots and scanned PDFs, local semantic search, face grouping with 
 1. Settled: phase order approved by starting phase 3.
 5. Phase 3: Build.bat done. Merge `phase-3-durable` into master?
 2. Done: `git init`. Still open: move old ZIPs, logs and screenshots into `archive/` (not deleted)? Git already ignores them.
-3. Should "Open with default app" exist (phase 4), or should Copy path stay the only way out?
+3. Should "Open with default app" exist (phase 4, step 6), or should Copy path stay the only way out?
+6. Phase 4: is 1 GB a good default budget for text.db (the searchable text of documents)?
 4. Phase 8 installer: portable ZIP only, or also a per-user installer, which adds a build tool?
