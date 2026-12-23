@@ -367,6 +367,7 @@ OCR for screenshots and scanned PDFs, local semantic search, face grouping with 
 - 2026-12-23: Phase 4 started before the release pipeline was finished (the user's call: "gh not working, move to next plan"). The CI fix goes to `main` on its own branch so 0.8.0 is not mixed with phase 4.
 - 2026-12-23: text.db `pages` has a `label` column ("p. 12", "Slide 4", "Sheet: Budget") so snippets need no second lookup. Each document is stored in its own transaction rather than batches of 25 pages: simpler, and fast enough with WAL (28 documents a second measured).
 - 2026-12-23: PDFs are read from memory, never by path, so Luma never holds a file open while reading it.
+- 2026-12-23: At the user's request, a GitHub README.md (features, screenshots, roadmap, build and release cycle) went to `main` on its own branch `docs/readme`, before step 4. Screenshots come from `scripts/screenshots.py`, which renders a generated demo library; run it with `--root "D:\Luma demo"` so viewer paths show no user name. Update README.md's feature list and roadmap at the end of each phase.
 - 2026-12-23: The reader pauses when the window sets a hold flag once a second; the worker never reads Qt properties itself (not thread-safe).
 
 ## Open questions for the user
