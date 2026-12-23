@@ -1,4 +1,4 @@
-Luma Desktop 0.8  |  Windows x64
+Luma Desktop 0.8.0  |  Windows x64
 
 Extract the whole Windows ZIP and double-click Luma.exe. Keep _internal
 beside it. In the development folder, double-click Start.bat. Close any

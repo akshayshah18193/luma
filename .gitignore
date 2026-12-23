@@ -1,18 +1,60 @@
-.venv/
+# Python
 __pycache__/
-dist/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# PyInstaller and local build output
 build/
+dist/
+release/
 *.spec
+!desktop.spec
 *.log
+
+# Release archives and old portable builds
 *.zip
-*.png
+*.7z
+Luma-Desktop-*/
+SHA256SUMS.txt
+
+# Compiled native code (built by CompileEQ.bat or CI; D6)
+*.dll
+*.obj
+*.exp
+*.lib
+*.pdb
+
+# Luma runtime data, if a profile is ever placed inside the project
 *.db
 *.db-journal
-
-release/
-!desktop.spec
-Luma-Desktop-*/
+*.db-wal
+*.db-shm
 *.damaged-*
 *.bak-*
+library.json
+ui.ini
+desktop.lock
+thumbs/
+covers/
+
+# Screenshots and test output (may show personal libraries). Images meant for docs go in docs/images/.
+*.png
+*.jpg
+*.jpeg
+!docs/images/**
+inspect-output/
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Local tool settings
 .claude/settings.local.json
 archive/

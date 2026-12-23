@@ -1,4 +1,4 @@
-# 0.8 Nothing gets lost
+# 0.8.0 Nothing gets lost
 
 - Moving or renaming files, or whole folders, keeps their favorites, watch progress, play history, labels, playlist places, song tags and thumbnails. Live folders use the renames Windows reports, which also tells identical files apart. Rescans match a removed and an added file only when size, modified date, extension and name or folder leave exactly one candidate.
 - A moved file keeps its Recently added date and is reported as moved instead of new and removed.

@@ -20,6 +20,7 @@ from playlists import Playlists, valid_name
 from sound import Equalizer
 from thumbs import Thumbs
 from views import Views, Timeline
+from version import VERSION
 
 PREMAKE_DELAY = 20000        # ms after the library loads or changes
 PREMAKE_PICTURES = 240
@@ -106,6 +107,7 @@ class Library(QObject, Views, PlayQueue, Playlists):
 
     def setup(self, engine):
         engine.rootContext().setContextProperty("library", self)
+        engine.rootContext().setContextProperty("appVersion", VERSION)
         # The software renderer has no 3D or shader effects. QML falls back to 2D art.
         software = QtQuick.QQuickWindow.graphicsApi() == QtQuick.QSGRendererInterface.GraphicsApi.Software
         engine.rootContext().setContextProperty("can3d", not software)

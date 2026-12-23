@@ -2,7 +2,14 @@
 
 This plan covers how code reaches `main` and how releases are built and published. Product work lives in PLAN.md. Feature phases (phase 4 onward) wait until this plan is carried out.
 
-Status: **draft for review** (2026-12-23). Nothing here has been done on GitHub yet.
+Status: **rollout in progress** (2026-12-23). Steps 1 and 2 are done; step 4 is being prepared on branch `ci/release-pipeline`.
+
+Decided on 2026-12-23:
+- D1: https://github.com/akshayshah18193/luma
+- D2: public
+- D3: MIT
+- D4 to D7: the recommendations below
+- Commits are authored as `akshayshah.1893@gmail.com`, at the user's choice; the unpublished history was rewritten from an older address before the first push.
 
 ## Goals
 
@@ -199,12 +206,17 @@ archive/
 
 ## Rollout, in order
 
+Notes from carrying it out:
+- The repository was created on github.com by the user, and `main` was pushed by the user.
+- The GitHub CLI was not found on this PC afterwards. Steps 3, 4 (opening the pull request) and 6 can be done on github.com instead; the exact settings are listed below.
+- Phase 3 needed no rebase: `phase-3-durable` already sits on top of `main`.
+
 | Step | Who | What |
 |---|---|---|
-| 1 | You | Decide D1 to D7. Install the GitHub CLI (`winget install GitHub.cli`) and run `gh auth login` yourself; Claude never handles your password or token. Or create the empty repository on github.com without a README, license or .gitignore. |
-| 2 | Claude | Create the repository with `gh repo create` (if you chose the CLI), rename `master` to `main`, add the remote and push `main` (the 0.7 baseline). It has no workflows, so nothing runs. |
+| 1 (done) | You | Decide D1 to D7. Install the GitHub CLI (`winget install GitHub.cli`) and run `gh auth login` yourself; Claude never handles your password or token. Or create the empty repository on github.com without a README, license or .gitignore. |
+| 2 (done) | Claude | Create the repository with `gh repo create` (if you chose the CLI), rename `master` to `main`, add the remote and push `main` (the 0.7 baseline). It has no workflows, so nothing runs. |
 | 3 | Claude, with your OK | Apply the `protect-main` ruleset with `gh api`, at first without required checks, because GitHub only offers checks it has already seen run. Set the repository options listed above. |
-| 4 | Claude | Rebase the phase 3 work onto `main` as branch `phase-3-durable`. Add a `ci/release-pipeline` branch on top with the files from this plan (.gitignore, .gitattributes, VERSION 0.8.0, LICENSE, workflows, scripts, CI mode in tests). Push and open **one** pull request: "0.8.0: Nothing gets lost, plus release pipeline". |
+| 4 (in progress) | Claude | Rebase the phase 3 work onto `main` as branch `phase-3-durable`. Add a `ci/release-pipeline` branch on top with the files from this plan (.gitignore, .gitattributes, VERSION 0.8.0, LICENSE, workflows, scripts, CI mode in tests). Push and open **one** pull request: "0.8.0: Nothing gets lost, plus release pipeline". |
 | 5 | Pipeline | Runs lint, test and build on the pull request. Claude fixes failures by pushing to the branch. You download the build artifact and try it. |
 | 6 | Claude, with your OK | Add the three checks as required in the ruleset, now that GitHub knows them. |
 | 7 | You | Squash-merge the pull request. |

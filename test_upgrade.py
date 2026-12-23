@@ -50,6 +50,15 @@ def wait(condition, what, seconds=15):
     raise TimeoutError(f"{what}: status={app.status}")
 
 
+def live_watching(root):
+    """True when Windows change notices can be used for root. Otherwise the live checks are reported as skipped."""
+    import watch
+    if watch.watchable(str(root)):
+        return True
+    print(f"SKIPPED: {Path(root).drive} cannot be watched on this machine, so live-watching checks do not run")
+    return False
+
+
 def png(color):
     image = QImage(64, 64, QImage.Format_RGB32)
     image.fill(QColor(color))
@@ -392,45 +401,46 @@ def phase_2():
     assert app.status["message"].startswith("Cancelled") and len(app.files) == 2003
     app.stop.clear()
 
-    # Live watching: changes on disk reach the views without a rescan.
-    assert not lib.change("exclude", str(p2 / "Backup"))
-    wait(idle, "exclusion rescan")
-    lib.refresh()
-    assert str(p2) in lib.watchers, "internal drives are watched"
-    assert lib.refresh()["roots"][0]["watched"]
-    updates = []
-    lib.liveUpdated.connect(updates.append)
-    scans_before = store.load(app.index_path)[1]["scanned"]
-    (p2 / "Keep" / "two.mp4").write_bytes(b"vv")
-    (p2 / "Keep" / "one.mp4").unlink()
-    (p2 / "Keep" / "notes.txt").write_text("changed text")
-    (p2 / "Album").mkdir()
-    (p2 / "Album" / "tune.mp3").write_bytes(b"\xff\xfb\x90\x00" * 16)
-    (p2 / "Backup" / "secret.pdf").write_bytes(b"%PDF")          # excluded: must stay out
-    wait(lambda: updates and "two.mp4" in names() and "tune.mp3" in names() and "one.mp4" not in names(),
-         "live update")
-    assert "secret.pdf" not in names() and "old.pdf" not in names()
-    assert not app.status["busy"], "live changes do not start a full scan"
-    # Incremental views must equal a full rebuild of the same index.
-    fresh = Library()
-    fresh.refresh()
-    shape = lambda l: (sorted((i["fid"], i["name"], i["section"], i["size"]) for i in l.items),
-                       {s: len(p) for s, p in l.pools.items()}, l.per_root, l.extensions, l.folders, set(l.find))
-    assert shape(lib) == shape(fresh), "incremental refresh differs from a full rebuild"
-    fresh.shutdown()
-    saved, last = store.load(app.index_path)
-    assert {f: r[:5] for f, r in saved.items()} == {f: r[:5] for f, r in app.files.items()}, "index.db follows live changes"
-    assert last["scanned"] == scans_before, "live updates are not logged as scans"
-    # Renaming a folder moves its files; removing it drops them.
-    os.rename(p2 / "Album", p2 / "Album 2")
-    wait(lambda: any(r["path"].startswith(str(p2 / "Album 2")) for r in lib.query("Music", "", "", "", "", 2, 50)["rows"]),
-         "folder rename")
-    shutil.rmtree(p2 / "Album 2")
-    wait(lambda: "tune.mp3" not in names(), "folder removal")
-    lib.shutdown()
-    assert not lib.watchers
-    assert not any(t.name == "watch" and t.is_alive() for t in threading.enumerate())
-    print("Exclusions, scan pause and resume, live folder watching and incremental views passed")
+    if live_watching(p2):
+        # Live watching: changes on disk reach the views without a rescan.
+        assert not lib.change("exclude", str(p2 / "Backup"))
+        wait(idle, "exclusion rescan")
+        lib.refresh()
+        assert str(p2) in lib.watchers, "internal drives are watched"
+        assert lib.refresh()["roots"][0]["watched"]
+        updates = []
+        lib.liveUpdated.connect(updates.append)
+        scans_before = store.load(app.index_path)[1]["scanned"]
+        (p2 / "Keep" / "two.mp4").write_bytes(b"vv")
+        (p2 / "Keep" / "one.mp4").unlink()
+        (p2 / "Keep" / "notes.txt").write_text("changed text")
+        (p2 / "Album").mkdir()
+        (p2 / "Album" / "tune.mp3").write_bytes(b"\xff\xfb\x90\x00" * 16)
+        (p2 / "Backup" / "secret.pdf").write_bytes(b"%PDF")          # excluded: must stay out
+        wait(lambda: updates and "two.mp4" in names() and "tune.mp3" in names() and "one.mp4" not in names(),
+             "live update")
+        assert "secret.pdf" not in names() and "old.pdf" not in names()
+        assert not app.status["busy"], "live changes do not start a full scan"
+        # Incremental views must equal a full rebuild of the same index.
+        fresh = Library()
+        fresh.refresh()
+        shape = lambda l: (sorted((i["fid"], i["name"], i["section"], i["size"]) for i in l.items),
+                           {s: len(p) for s, p in l.pools.items()}, l.per_root, l.extensions, l.folders, set(l.find))
+        assert shape(lib) == shape(fresh), "incremental refresh differs from a full rebuild"
+        fresh.shutdown()
+        saved, last = store.load(app.index_path)
+        assert {f: r[:5] for f, r in saved.items()} == {f: r[:5] for f, r in app.files.items()}, "index.db follows live changes"
+        assert last["scanned"] == scans_before, "live updates are not logged as scans"
+        # Renaming a folder moves its files; removing it drops them.
+        os.rename(p2 / "Album", p2 / "Album 2")
+        wait(lambda: any(r["path"].startswith(str(p2 / "Album 2")) for r in lib.query("Music", "", "", "", "", 2, 50)["rows"]),
+             "folder rename")
+        shutil.rmtree(p2 / "Album 2")
+        wait(lambda: "tune.mp3" not in names(), "folder removal")
+        lib.shutdown()
+        assert not lib.watchers
+        assert not any(t.name == "watch" and t.is_alive() for t in threading.enumerate())
+        print("Exclusions, scan pause and resume, live folder watching and incremental views passed")
 
     # Idle thumbnails: made in the background for the newest pictures, held while busy, promoted when on screen.
     p3 = p2.parent / "Phase2 idle"
@@ -553,31 +563,32 @@ def phase_3():
     finally:
         watch.watchable = real_watchable
 
-    # Live: a renamed folder holding two identical files is only solvable with the rename Windows reports.
-    show = p3 / "Show"
-    for season in ("S1", "S2"):
-        (show / season).mkdir(parents=True)
-        (show / season / "episode.mp4").write_bytes(b"same")
-        os.utime(show / season / "episode.mp4", (1_600_000_000, 1_600_000_000))
-    app.scan(app.state["roots"])
-    lib = Library()
-    lib.refresh()
-    assert str(p3) in lib.watchers
-    eps = sorted(f for f, r in app.files.items() if r[0].endswith("episode.mp4"))
-    for fid in eps:
-        lib.toggleFavorite(fid)
-    lib.savePosition(eps[0], 90_000, 600_000)
-    before = {app.files[f][0]: f for f in eps}
-    os.rename(show, p3 / "Show renamed")
-    wait(lambda: any("Show renamed" in r[0] for r in app.files.values()) and not app.moves, "live folder rename")
-    lib.refresh()
-    after = {r[0]: f for f, r in app.files.items() if r[0].endswith("episode.mp4")}
-    for path, old in before.items():
-        new = after[path.replace("Show", "Show renamed", 1)]
-        assert lib.isFavorite(new), path
-        assert (lib.resumeAt(new) == 90_000) == (old == eps[0])
-    lib.shutdown()
-    print("Live folder renames keep data for identical files, using the rename Windows reports")
+    if live_watching(p3):
+        # Live: a renamed folder holding two identical files is only solvable with the rename Windows reports.
+        show = p3 / "Show"
+        for season in ("S1", "S2"):
+            (show / season).mkdir(parents=True)
+            (show / season / "episode.mp4").write_bytes(b"same")
+            os.utime(show / season / "episode.mp4", (1_600_000_000, 1_600_000_000))
+        app.scan(app.state["roots"])
+        lib = Library()
+        lib.refresh()
+        assert str(p3) in lib.watchers
+        eps = sorted(f for f, r in app.files.items() if r[0].endswith("episode.mp4"))
+        for fid in eps:
+            lib.toggleFavorite(fid)
+        lib.savePosition(eps[0], 90_000, 600_000)
+        before = {app.files[f][0]: f for f in eps}
+        os.rename(show, p3 / "Show renamed")
+        wait(lambda: any("Show renamed" in r[0] for r in app.files.values()) and not app.moves, "live folder rename")
+        lib.refresh()
+        after = {r[0]: f for f, r in app.files.items() if r[0].endswith("episode.mp4")}
+        for path, old in before.items():
+            new = after[path.replace("Show", "Show renamed", 1)]
+            assert lib.isFavorite(new), path
+            assert (lib.resumeAt(new) == 90_000) == (old == eps[0])
+        lib.shutdown()
+        print("Live folder renames keep data for identical files, using the rename Windows reports")
 
     # activity.db 1 -> 2: backed up first, data kept, safe to run twice.
     home = use_profile("Phase3 upgrade") / "LumaLocal"

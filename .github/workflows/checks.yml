@@ -1,0 +1,115 @@
+# Lint, tests and a full Windows build with the packaged selftest.
+# Runs on every pull request. release.yml calls it again on main before publishing.
+name: checks
+
+on:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      source:
+        description: Also make the source zip (releases)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12.4"
+  PYTHONUTF8: "1"
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install pyflakes
+        run: python -m pip install "$(grep pyflakes requirements-dev.txt)"
+      - name: Lint
+        run: python scripts/lint.py
+      - name: Version matches README and CHANGELOG
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            python scripts/version_check.py --against "origin/${{ github.base_ref }}"
+          else
+            python scripts/version_check.py
+          fi
+
+  test:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+      - name: Install ffmpeg (video seek and embedded art checks)
+        run: choco install ffmpeg -y --no-progress
+      - name: Legacy API check
+        run: .venv\Scripts\python.exe check.py
+      - name: Upgrade and regression phases
+        run: .venv\Scripts\python.exe test_upgrade.py
+      - name: Desktop UI (offscreen)
+        run: .venv\Scripts\python.exe inspect_ui.py --screenshots
+      - name: Keep screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screenshots
+          path: "*.png"
+          retention-days: 7
+          if-no-files-found: ignore
+
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python.exe -m pip install -r requirements.txt
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+      - name: Build luma_eq.dll from equalizer.c
+        shell: cmd
+        run: call CompileEQ.bat && if not exist luma_eq.dll exit /b 1
+      - name: Build, selftest and package
+        shell: cmd
+        run: call Build.bat ${{ inputs.source && '--source' || '' }}
+      - name: Size check against the last release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIZE_OK: ${{ contains(github.event.pull_request.labels.*.name, 'size-ok') }}
+        run: .venv\Scripts\python.exe scripts\size_check.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: luma-build
+          path: |
+            release/Luma-*.zip
+            release/SHA256SUMS.txt
+          retention-days: 14
+          if-no-files-found: error
