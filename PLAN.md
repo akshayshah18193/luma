@@ -11,6 +11,7 @@ Last updated: 2026-12-23. Phase 3 is built on branch `phase-3-durable`; phases 4
 | 1 | 0.6 | Photos, albums and episodes | Shipped |
 | 2 | 0.7 | Live folders and a lighter app | Shipped |
 | 3 | 0.8 | Nothing gets lost: version control, file identity across renames, playlists and queue | Built, packaged and tested; not merged |
+| R | - | Git, GitHub and release pipeline: see RELEASE_PLAN.md. Must be done before phase 4 | Draft, waiting for decisions D1 to D7 |
 | 4 | 0.9 | Documents you can find: full-text search and better document viewers | Planned in detail, not started |
 | 5 | 0.10 | Courses: lessons, progress, bookmarks and notes | Planned |
 | 6 | 0.11 | Polish: picture-in-picture, codec messages, more photo dates, artist pictures | Planned |
