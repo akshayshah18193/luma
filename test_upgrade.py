@@ -759,9 +759,133 @@ def phase_4():
     big.write_text("word " * 100_000, encoding="utf8")
     assert sum(len(t) for _, t in docread.extract(big)) <= docread.MAX_CHARS
 
-    after = {n: hashlib.sha256(p.read_bytes()).hexdigest() for n, p in files.items() if n != "huge.txt"}
+    print("Phase 4 readers OK:", len(expected), "types read, refusals clean, files never held")
+    check_text_index(folder, files)
+    before.pop("notes.txt")                                  # the test edits this one itself
+    after = {n: hashlib.sha256(p.read_bytes()).hexdigest() for n, p in files.items() if n in before}
     assert before == after, "documents are never changed"
-    print("Phase 4 readers OK:", len(expected), "types read,", "refusals clean, files never held or changed")
+
+
+def check_text_index(folder, files):
+    """text.db: documents are read once, re-read only when changed, follow moves, and survive damage."""
+    import sqlite3
+    import textindex
+
+    def matches(lib, word):
+        rows = lib.texts.db.execute("select pages.fid from words join pages on pages.id = words.rowid "
+                                    "where words match ?", (word,)).fetchall()
+        return {app.files[f][0].rsplit(os.sep, 1)[-1] for (f,) in rows if f in app.files}
+
+    def read_all(lib):
+        lib.queue_documents()
+        wait(lambda: not lib.text_reader.busy, "document reading", 60)
+        return lib.text_reader.status()
+
+    def fid_of(name):
+        return next(f for f, r in app.files.items() if r[0].endswith(os.sep + name))
+
+    def state(lib, name):
+        row = lib.texts.db.execute("select state from docs where fid=?", (fid_of(name),)).fetchone()
+        return row and row[0]
+
+    app.state["roots"] = [str(folder)]
+    app.scan(app.state["roots"])
+    lib = Library()
+    lib.refresh()
+    info = read_all(lib)
+    import docread
+    indexed = [p for p in folder.rglob("*") if p.suffix[1:].lower() in docread.INDEXED]
+    assert info["done"] == len(indexed) == info["total"], (info, len(indexed))
+    assert matches(lib, "periwinkle") == {"wide.txt"}
+    assert matches(lib, "cafe") == {"notes.txt", "report.docx", "three.pdf", "menu.rtf"}, matches(lib, "cafe")
+    assert matches(lib, "pelic*") == {"deck.pptx"} and matches(lib, '"quiet albatross"') == {"book.epub"}
+    assert state(lib, "three.pdf") == textindex.READ and state(lib, "locked.pdf") == textindex.UNREADABLE
+    assert state(lib, "huge.txt") == textindex.SKIPPED and state(lib, "bomb.docx") == textindex.UNREADABLE
+    assert state(lib, "script.js") is None, "types that are not searchable are never read"
+    body = lib.texts.db.execute("select body from pages limit 1").fetchone()[0]
+    assert isinstance(body, bytes), "page text is stored compressed"
+
+    # Nothing changed: nothing is read again, including the unreadable and skipped files.
+    assert read_all(lib)["total"] == 0
+    # One edited file is read again, alone.
+    time.sleep(1.1)
+    with open(files["notes.txt"], "a", encoding="utf8") as f:
+        f.write("Added later: hippopotamus\n")
+    app.scan(app.state["roots"])
+    lib.refresh()
+    info = read_all(lib)
+    assert info["total"] == 1 and matches(lib, "hippopotamus") == {"notes.txt"}, info
+    # A moved file keeps its text without being read again.
+    (folder / "Archive").mkdir()
+    os.rename(files["report.docx"], folder / "Archive" / "report.docx")
+    os.rename(files["book.epub"], folder / "novel.epub")
+    app.scan(app.state["roots"])
+    assert app.status["moved"] == 2, app.status
+    lib.refresh()
+    assert read_all(lib)["total"] == 0, "moved documents are not read again"
+    assert matches(lib, "marmalade") == {"report.docx"} and matches(lib, "albatross") == {"novel.epub"}, matches(lib, "albatross")
+    os.rename(folder / "Archive" / "report.docx", files["report.docx"])
+    os.rename(folder / "novel.epub", files["book.epub"])
+    # A removed file's text is dropped.
+    gone = folder / "gone.md"
+    gone.write_text("Temporary narwhal", encoding="utf8")
+    app.scan(app.state["roots"])
+    lib.refresh()
+    read_all(lib)
+    assert matches(lib, "narwhal") == {"gone.md"}
+    gone_fid = fid_of("gone.md")
+    gone.unlink()
+    app.scan(app.state["roots"])
+    lib.refresh()
+    read_all(lib)
+    assert not lib.texts.db.execute("select 1 from pages where fid=?", (gone_fid,)).fetchone()
+    assert gone_fid not in lib.texts.known
+    # Pause holds reading; resume continues.
+    lib.texts.forget([fid_of("wide.txt")])
+    lib.pauseReading(True)
+    lib.queue_documents()
+    time.sleep(1.5)
+    assert lib.text_reader.status()["done"] == 0 and lib.text_reader.busy, "paused"
+    lib.pauseReading(False)
+    wait(lambda: not lib.text_reader.busy, "reading after resume")
+    assert matches(lib, "periwinkle") == {"wide.txt"}
+    lib.shutdown()
+
+    # Deleted text.db: everything is read again. Damaged text.db: set aside and rebuilt.
+    text_db = app.home / "text.db"
+    for suffix in ("", "-wal", "-shm"):
+        if os.path.exists(str(text_db) + suffix):
+            os.remove(str(text_db) + suffix)
+    lib = Library()
+    lib.refresh()
+    assert read_all(lib)["done"] == len(indexed) - 0
+    lib.shutdown()
+    text_db.write_bytes(b"not a database" * 100)
+    lib = Library()
+    assert lib.texts.ok and list(app.home.glob("text.db.damaged-*"))
+    lib.refresh()
+    assert read_all(lib)["done"] == len(indexed)
+    lib.shutdown()
+    # A newer text.db is left alone and content search is off, with a notice.
+    db = sqlite3.connect(text_db)
+    db.execute("pragma user_version=99")
+    db.commit()
+    db.close()
+    lib = Library()
+    assert not lib.texts.ok and "newer" in lib.textStatus()["problem"]
+    lib.shutdown()
+    os.remove(text_db)
+    # Budget: a full index reads nothing more and says so.
+    small = textindex.TextIndex(app.home / "small.db", budget=1)
+    worker = textindex.Worker(small, app.checked_path)
+    worker.want([(fid_of("notes.txt"), "txt", 1, 1)])
+    deadline = time.monotonic() + 10
+    while not worker.full and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert worker.full and not worker.busy and not small.known
+    worker.shutdown()
+    small.close()
+    print("Phase 4 index OK: read once, edits re-read alone, moves kept, removals dropped, pause, rebuild, budget")
 
 
 PHASES = {name[6:]: fn for name, fn in globals().items() if name.startswith("phase_") and callable(fn)}

@@ -152,6 +152,7 @@ ApplicationWindow {
     property var groups: []
     property var detailInfo: ({})
     property var metaInfo: ({busy:false, done:0, total:0})
+    property var textInfo: ({busy:false, done:0, total:0, paused:false, full:false, problem:""})
     property var tlYears: []
     function loadGroups() { groups = musicView==="albums" ? library.albums(search.text) : library.artists(search.text) }
     function setMusicView(v) { musicView = v; playlist = ""; updateResults() }
@@ -211,6 +212,7 @@ ApplicationWindow {
     Connections {
         target: library
         function onMetaChanged() { metaInfo = library.metaStatus(); metaRefresh.restart() }
+        function onTextProgress(info) { textInfo = info }
     }
     Timer { id: metaRefresh; interval: 900; onTriggered: { updateResults(true); refreshShelves() } }
     function go(i) {
@@ -359,6 +361,7 @@ ApplicationWindow {
     // Draw the window first, then build the views from the saved index (0.1 s per 15,000 files).
     property bool started: false
     readonly property bool viewerOpen: viewer.opened     // read by the idle thumbnail maker
+    readonly property bool videoOpen: viewer.playingVideo   // document reading waits while a video plays
     readonly property bool loaded: !!info.sections.Music
     Connections { target: win; enabled: !win.started; function onFrameSwapped() { win.started = true; if (!scan.busy) reload() } }
     Timer {
@@ -463,6 +466,17 @@ ApplicationWindow {
             Caption { objectName:"scanLine"; Layout.fillWidth:true; text:scan.busy?(scan.paused?"Paused":"Scanning")+"   ·   "+scan.count+" files   /   "+(scan.folders||0)+" folders":(scan.message||"")+(scan.errors?"  "+scan.errors+" inaccessible entries or offline folders":"") }
             ActionButton { objectName:"pauseScan"; visible:scan.busy; text:scan.paused?"Resume":"Pause"; onClicked:change(scan.paused?"resume":"pause") }
             ActionButton { visible:scan.busy; text:"Cancel"; onClicked:change("stop") }
+        }
+        RowLayout {
+            visible:textInfo.full || !!textInfo.problem || (textInfo.busy && textInfo.total>20)
+            Caption {
+                objectName:"textProgress"; Layout.fillWidth:true
+                text:textInfo.problem ? textInfo.problem
+                    : textInfo.full ? "The document text index is full. Some documents are not searchable by their contents."
+                    : (textInfo.paused ? "Reading documents paused" : "Reading documents") + "   ·   "
+                      + Number(textInfo.done).toLocaleString(Qt.locale(), "f", 0) + " of " + Number(textInfo.total).toLocaleString(Qt.locale(), "f", 0)
+            }
+            ActionButton { objectName:"pauseReading"; visible:textInfo.busy; text:textInfo.paused?"Resume":"Pause"; onClicked:library.pauseReading(!textInfo.paused) }
         }
         Caption {
             objectName:"metaProgress"

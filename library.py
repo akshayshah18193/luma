@@ -10,7 +10,9 @@ from PySide6.QtCore import QObject, Slot, Signal, QUrl, QTimer
 from PySide6 import QtQuick, QtMultimedia
 
 import app
+import docread
 import meta as metadata
+import textindex
 import watch
 import subtitles as subtitle_files
 from activity import Activity
@@ -25,6 +27,7 @@ from version import VERSION
 PREMAKE_DELAY = 20000        # ms after the library loads or changes
 PREMAKE_PICTURES = 240
 PREMAKE_VIDEOS = 60
+TEXT_DELAY = 3000            # ms after the library loads or changes, before documents are queued
 
 class Covers(QtQuick.QQuickImageProvider):
     def __init__(self):
@@ -46,6 +49,7 @@ class Library(QObject, Views, PlayQueue, Playlists):
     _noticed = Signal()                      # a watcher thread saw a change
     _applied = Signal(object)                # a live update finished on its worker thread
     filesMoved = Signal("QVariantMap")       # old fid -> new fid, after user data followed moved files
+    textProgress = Signal("QVariantMap")     # document reading progress changed
 
     def __init__(self):
         super().__init__()
@@ -104,6 +108,19 @@ class Library(QObject, Views, PlayQueue, Playlists):
         self.idle_pump = QTimer(self)
         self.idle_pump.setInterval(5000)
         self.idle_pump.timeout.connect(self.pump_idle)
+        # Read the text inside documents in the background, for search (text.db).
+        self.texts = textindex.TextIndex(app.home / "text.db")
+        self.text_reader = textindex.Worker(self.texts, app.checked_path)
+        self.text_paused = False
+        self.text_shown = {}
+        self.text_delay = QTimer(self)
+        self.text_delay.setSingleShot(True)
+        self.text_delay.setInterval(TEXT_DELAY)
+        self.text_delay.timeout.connect(self.queue_documents)
+        self.text_pulse = QTimer(self)
+        self.text_pulse.setInterval(1000)
+        self.text_pulse.timeout.connect(self.pulse_text)
+        self.text_pulse.start()
 
     def setup(self, engine):
         engine.rootContext().setContextProperty("library", self)
@@ -285,6 +302,10 @@ class Library(QObject, Views, PlayQueue, Playlists):
         if jobs:
             self.pending.extend(jobs)
             self.reader_delay.start()
+        dropped = [f for f in removed if f not in after]
+        if dropped:
+            self.text_reader.drop(dropped)
+            self.texts.forget(dropped)
         self.rebuilt()
 
     def rebuilt(self):
@@ -295,6 +316,7 @@ class Library(QObject, Views, PlayQueue, Playlists):
         self.memories = None
         self.album_cache = None
         self.premake_timer.start()
+        self.text_delay.start()
 
     # ------------------------------------------------------------ idle thumbnails
 
@@ -322,6 +344,49 @@ class Library(QObject, Views, PlayQueue, Playlists):
             self.idle_pump.stop()
         else:
             self.thumbs.pump()
+
+    # ------------------------------------------------------------ document text
+
+    def queue_documents(self):
+        """Queue documents whose text is missing or stale, newest first. Rows of removed files are dropped;
+        rows of files on offline drives are kept, since those files are still in the index."""
+        if not self.texts.ok:
+            return
+        if app.status.get("busy"):
+            self.text_delay.start()
+            return
+        live = app.files
+        with self.texts.lock:
+            gone = [f for f in self.texts.known if f not in live]
+        if gone:
+            self.text_reader.drop(gone)
+            self.texts.forget(gone)
+        fresh, indexed = self.texts.fresh, docread.INDEXED
+        docs = [i for i in self.items if i["ext"] in indexed and not fresh(i["fid"], i["size"], i["modified"])]
+        docs.sort(key=lambda i: i["modified"], reverse=True)
+        self.text_reader.want([(i["fid"], i["ext"], i["size"], i["modified"]) for i in docs])
+
+    def pulse_text(self):
+        """Once a second: hold reading while a scan, tag reading or a video needs the machine, and tell the
+        window when progress changed."""
+        video = bool(self.window and self.window.property("videoOpen"))
+        self.text_reader.hold(self.text_paused or video or app.status.get("busy") or self.reader.busy)
+        info = self.textStatus()
+        if info != self.text_shown:
+            self.text_shown = info
+            self.textProgress.emit(info)
+
+    @Slot(result='QVariantMap')
+    def textStatus(self):
+        info = self.text_reader.status()
+        info["paused"] = self.text_paused
+        info["problem"] = self.texts.problem
+        return info
+
+    @Slot(bool)
+    def pauseReading(self, on):
+        self.text_paused = bool(on)
+        self.pulse_text()
 
     # ------------------------------------------------------------ live folder watching
 
@@ -420,6 +485,7 @@ class Library(QObject, Views, PlayQueue, Playlists):
             return {}
         moved = {old: new for old, (new, _) in pending.items()}
         self.activity.carry(moved)
+        self.texts.rekey(moved)
         self.favs = set(self.activity.favorites())
         self.meta.rekey(moved)
         for old, new in moved.items():
@@ -537,6 +603,10 @@ class Library(QObject, Views, PlayQueue, Playlists):
         self.live_timer.stop()
         self.premake_timer.stop()
         self.idle_pump.stop()
+        self.text_delay.stop()
+        self.text_pulse.stop()
+        self.text_reader.shutdown()
+        self.texts.close()
         for w in self.watchers.values():
             w.stop()
         self.watchers.clear()
@@ -663,6 +733,7 @@ class Library(QObject, Views, PlayQueue, Playlists):
 
     @Slot(str, result=str)
     def preview(self, fid):
+        self.text_reader.first(fid)
         try:
             p = app.checked_path(fid)
             if p.suffix.lower() in ".txt .md .csv .json .log .docx .xlsx .pptx".split():
