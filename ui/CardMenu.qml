@@ -12,9 +12,12 @@ Menu {
     property var row:({})
     property var rows:[]
     property bool fav:false
+    property var course:({})
     function show(i, item, x, y) { showFor(result.rows, i, item, x, y) }
     function showFor(list, i, item, x, y) {
-        rows=list; index=i; row=list[i]||({}); fav=library.isFavorite(row.fid||""); popup(item, x, y)
+        rows=list; index=i; row=list[i]||({}); fav=library.isFavorite(row.fid||"")
+        course=row.section==="Videos"?library.courseOf(row.fid||""):({})
+        popup(item, x, y)
     }
     MenuItem {
         text:cardMenu.row.section==="Music" && cardMenu.rows===result.rows?"Details and playlists":"Open"
@@ -29,6 +32,28 @@ Menu {
         }
     }
     MenuItem { text:cardMenu.fav?"Remove from Favorites":"Add to Favorites"; onTriggered:toggleFavorite(cardMenu.row) }
+    MenuItem {
+        text:"Mark as watched"; visible:cardMenu.row.section==="Videos"; height:visible?implicitHeight:0
+        onTriggered:{ library.setWatched(cardMenu.row.fid||"", true); refreshAfterWatched() }
+    }
+    MenuItem {
+        text:"Mark as not watched"; visible:cardMenu.row.section==="Videos"; height:visible?implicitHeight:0
+        onTriggered:{ library.setWatched(cardMenu.row.fid||"", false); refreshAfterWatched() }
+    }
+    MenuItem {
+        objectName:"openCourseItem"
+        text:"Open course"; visible:!!cardMenu.course.id; height:visible?implicitHeight:0
+        onTriggered:openCourse(cardMenu.course.id)
+    }
+    MenuItem {
+        objectName:"makeCourseItem"
+        text:"Make this folder a course"; visible:cardMenu.row.section==="Videos" && !cardMenu.course.id; height:visible?implicitHeight:0
+        onTriggered:{
+            let e=library.courseChange("make", cardMenu.row.folder||"", "")
+            if (e) notice(e)
+            else { let c=library.courseOf(cardMenu.row.fid||""); if (c.id) openCourse(c.id); notice("Course made. Not a course undoes it.") }
+        }
+    }
     MenuSeparator {}
     MenuItem { text:"Show in File Explorer"; onTriggered:{let e=library.reveal(cardMenu.row.fid||""); if(e)notice(e)} }
     MenuItem { text:"Copy path"; onTriggered:{library.copy(cardMenu.row.path||""); notice("Path copied")} }

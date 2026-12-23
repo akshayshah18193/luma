@@ -194,6 +194,83 @@ class Library(QObject, Views, PlayQueue, Playlists):
         except (KeyError, OSError, ValueError, RuntimeError):
             return "File unavailable. Reconnect the drive and rescan."
 
+    # ------------------------------------------------------------ courses (user choices)
+
+    def save_courses(self, courses):
+        """Store library.json `courses`; returns "" or what went wrong (the old state is kept)."""
+        before = app.state
+        app.state = dict(before, courses=courses)
+        try:
+            app.save()
+        except OSError:
+            app.state = before
+            return "Luma could not save this change. Check that its folder is writable."
+        self.course_epoch = getattr(self, "course_epoch", 0) + 1
+        return ""
+
+    @Slot(str, str, str, result=str)
+    def courseChange(self, action, folder, value):
+        """make: Make this a course; unmake: undo it; not: Not a course; allow: undo that; name: Rename course
+        (an empty name restores the folder's). Returns "" or what went wrong."""
+        if not folder or not any(course_rules.inside(folder, r) for r in app.state["roots"]):
+            return "That folder is not in your library."
+        c = {k: (list(v) if isinstance(v, list) else dict(v)) for k, v in (app.state.get("courses") or {}).items()}
+        k = course_rules.key(folder)
+
+        def without(field):
+            return [p for p in c.get(field, []) if course_rules.key(p) != k]
+        if action == "make":
+            c["add"] = without("add") + [folder]
+            c["not"] = without("not")
+        elif action == "unmake":
+            c["add"] = without("add")
+        elif action == "not":
+            c["not"] = without("not") + [folder]
+            c["add"] = without("add")
+        elif action == "allow":
+            c["not"] = without("not")
+        elif action == "name":
+            names = {p: n for p, n in c.get("names", {}).items() if course_rules.key(p) != k}
+            if value.strip():
+                names[folder] = value.strip()[:120]
+            c["names"] = names
+        else:
+            return "Unknown change."
+        return self.save_courses({f: v for f, v in c.items() if v})
+
+    @Slot(str, float)
+    def setCourseSpeed(self, fid, rate):
+        """Remember the playback speed for the course a lesson belongs to."""
+        course = self.course_of(fid)
+        if not course or not 0.25 <= rate <= 4:
+            return
+        c = dict(app.state.get("courses") or {})
+        speed = {p: v for p, v in c.get("speed", {}).items() if course_rules.key(p) != course["id"]}
+        if rate != 1:
+            speed[course["root"]] = rate
+        c["speed"] = speed
+        self.save_courses({f: v for f, v in c.items() if v})
+
+    @Slot(str, bool)
+    def setWatched(self, fid, done):
+        """Mark one video watched or not, from its card menu."""
+        if fid in self.by_id:
+            self.activity.set_finished([fid], done)
+
+    @Slot(str, str, bool)
+    def markWatched(self, cid, section, done):
+        """Mark a whole course (section "*"), one of its sections, or one lesson (section = its fid) watched or
+        unwatched."""
+        course = self.course_by_id().get(cid)
+        if not course:
+            return
+        if section == "*":
+            fids = [i["fid"] for i in course["lessons"]]
+        else:
+            fids = next(([i["fid"] for i in s["lessons"]] for s in course["sections"] if s["name"] == section),
+                        [section] if any(i["fid"] == section for i in course["lessons"]) else [])
+        self.activity.set_finished(fids, done)
+
     # Tests replace this, so no real app is started.
     launch = staticmethod(QDesktopServices.openUrl)
 
@@ -725,6 +802,7 @@ class Library(QObject, Views, PlayQueue, Playlists):
     def change(self, action, value="", fid=""):
         import copy
         old = copy.deepcopy(app.state)
+        self.course_epoch = getattr(self, "course_epoch", 0) + 1       # labels and folders decide courses
         try:
             if action == "stop":
                 app.stop.set()

@@ -13,7 +13,7 @@ Last updated: 2026-12-23. Phase 3 is built on branch `phase-3-durable`; phases 4
 | 3 | 0.8 | Nothing gets lost: version control, file identity across renames, playlists and queue | Shipped: v0.8.0 on GitHub |
 | R | - | Git, GitHub and release pipeline: see RELEASE_PLAN.md | Pipeline live, v0.8.0 published; ruleset not applied yet |
 | 4 | 0.9 | Documents you can find: full-text search and better document viewers | Done: ships as v0.9.0 when `phase-4-documents` is merged |
-| 5 | 0.10 | Courses: lessons, progress, bookmarks and notes | In progress on `phase-5-courses`: step 1 of 5 done |
+| 5 | 0.10 | Courses: lessons, progress, bookmarks and notes | In progress on `phase-5-courses`: steps 1 and 2 of 5 done |
 | 6 | 0.11 | Polish: picture-in-picture, codec messages, more photo dates, artist pictures | Planned |
 | 7 | 0.12 | Storage insight: duplicates and space, report only | Planned |
 | 8 | 1.0 | Stabilize and ship | Planned |
@@ -262,8 +262,8 @@ Status: in progress on branch `phase-5-courses` (started from `phase-4-documents
 | Step | Status | Notes |
 |---|---|---|
 | 1. `courses.py` detection, overrides, durations | Done | Detection by climbing section-like folder names, order, sections, resources, next lesson, summary; overrides in library.json `courses` follow folder renames (`folder_moves` requires the old folder gone and the new one present). meta.db schema 2 adds `duration` (ALTER TABLE, tags kept) read from MP4/MOV `mvhd` and MKV/WebM headers; videos of those types join the background reader. `Activity.lessons` and `set_finished`. Tests: phase 5 (generated course tree with real clips when ffmpeg is present). |
-| 2. Courses view, course page, Keep learning, next lesson, mark watched, speed | Next | |
-| 3. Bookmarks and notes (activity schema 4), note search, Markdown export | | |
+| 2. Courses view, course page, Keep learning, next lesson, mark watched, speed | Done | Courses chip in Videos with course cards; `:course:<id>` results give the course page (lessons in course order, section names on each row, finished lessons full); header with Continue/Start, Mark watched (course or section), Rename (CoursePanel), Not a course or Remove course. Card menu: Mark as watched or not, Open course, Make this folder a course. Up next follows course order. Keep learning shows one card per unfinished course, most recently studied first. Speed is saved per course from the speed menu and [ ]. Tests: phase 5 library checks; UI test drives the Courses view, the page, Continue and Mark watched. |
+| 3. Bookmarks and notes (activity schema 4), note search, Markdown export | Next | |
 | 4. Folder label rules and topic chips | | |
 | 5. Docs, 0.10.0, Build | | |
 

@@ -1187,6 +1187,51 @@ def phase_5():
     lib.activity.set_finished(fid[:1], False)
     assert set(lib.activity.lessons()) == {fid[1]}
 
+    # What the window shows: course cards, the course page, Keep learning, next lesson, speed, mark watched.
+    cards = {c["name"]: c for c in lib.courses("")}
+    assert sorted(cards) == ["Go", "Python course", "Rust basics", "Spanish"]
+    assert [c["name"] for c in lib.courses("rust")] == ["Rust basics"]
+    card = cards["Python course"]
+    assert card["lessons"] == 6 and card["done"] == 1 and card["next"]["fid"] == fid[2] and card["nextIndex"] == 2
+    assert card["sections"] == 3 and card["resources"] == 2 and card["speed"] == 1.0
+    page = lib.query("Videos", "", "", "", ":course:" + card["id"], 0, 60)
+    assert [r["fid"] for r in page["rows"]] == fid and page["total"] == 6
+    assert [r["label"] for r in page["rows"]] == ["Module 1"] * 3 + ["Module 2"] * 2 + ["Module 10"]
+    assert page["rows"][1]["progress"] == 1.0, "finished lessons show a full bar on the course page"
+    info = lib.courseInfo(card["id"])
+    assert info["sectionNames"] == ["Module 1", "Module 2", "Module 10"] and len(info["resourceRows"]) == 2
+    assert lib.nextInFolder(fid[2])["fid"] == fid[3], "Up next follows the course across sections"
+    assert lib.nextInFolder(fid[5]) == {}
+    film = next(i for i in lib.pools["Videos"] if i["name"] == "Film.mp4")
+    assert lib.courseOf(film["fid"]) == {} and lib.courseOf(fid[0])["name"] == "Python course"
+    shelf = next(s for s in lib.shelves() if s["key"] == "learning")
+    assert shelf["filter"] == ":courses" and shelf["rows"][0]["title"] == "Python course", [r["title"] for r in shelf["rows"]]
+    assert shelf["rows"][0]["fid"] == fid[2] and "1 of 6 lessons" in shelf["rows"][0]["courseLine"]
+    lib.markWatched(card["id"], "Module 1", True)
+    assert {f for f, row in lib.activity.lessons().items() if row[2]} == set(fid[:3])
+    assert lib.courses("python")[0]["next"]["fid"] == fid[3]
+    lib.markWatched(card["id"], fid[3], True)                                 # one lesson by its id
+    lib.markWatched(card["id"], "*", False)
+    assert not lib.activity.lessons()
+    lib.setCourseSpeed(fid[4], 1.5)
+    assert lib.courseOf(fid[0])["speed"] == 1.5 and lib.courses("python")[0]["speed"] == 1.5
+    lib.setCourseSpeed(film["fid"], 2.0)                                       # not a lesson: nothing saved
+    assert list(app.state["courses"]["speed"].values()) == [1.5]
+    lib.setCourseSpeed(fid[0], 1.0)
+    assert "speed" not in app.state["courses"]
+    assert lib.courseChange("make", "C:\\Elsewhere", "") == "That folder is not in your library."
+    two = str(p5 / "Learning" / "Two clips")
+    assert lib.courseChange("make", two, "") == "" and "Two clips" in {c["name"] for c in lib.courses("")}
+    assert lib.courseChange("name", two, "  Pair  ") == "" and "Pair" in {c["name"] for c in lib.courses("")}
+    assert lib.courseChange("name", two, "") == "" and "Two clips" in {c["name"] for c in lib.courses("")}
+    assert lib.courseChange("unmake", two, "") == "" and "Two clips" not in {c["name"] for c in lib.courses("")}
+    go = str(p5 / "Study" / "Go")
+    assert lib.courseChange("not", go, "") == "" and "Go" not in {c["name"] for c in lib.courses("")}
+    assert lib.courseChange("make", go, "") == "" and "Go" in {c["name"] for c in lib.courses("")}   # make undoes not
+    assert lib.courseChange("unmake", go, "") == "" and lib.courseChange("bogus", go, "") == "Unknown change."
+    assert app.state.get("courses", {}) == {}, app.state.get("courses")
+    assert json.loads(app.config.read_text("utf8")).get("courses", {}) == {}
+
     # Overrides: make, not, rename, speed; a course inside a made course joins it.
     learning = str(p5 / "Learning")
     app.state["courses"] = {"add": [str(p5 / "Learning" / "Two clips")], "not": [str(p5 / "Study" / "Go")],

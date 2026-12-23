@@ -425,6 +425,51 @@ for name in ("Budget.xlsx", "Deck.pptx", "Report.docx"):
 assert not lib.change("scan")
 wait_scan()
 w.reload()
+# Courses: a folder of modules becomes a course with a card, a page, Continue and Keep learning on Home.
+course_dir=root/"Course Atlas"
+for rel in ("Module 1/Lesson 1.mp4","Module 1/Lesson 2.mp4","Module 2/Lesson 3.mp4"):
+    (course_dir/rel).parent.mkdir(parents=True, exist_ok=True)
+    (course_dir/rel).write_bytes(b"lesson "+rel.encode())
+assert not lib.change("scan")
+wait_scan()
+w.reload()
+w.go(0)
+w.refreshShelves()
+QTest.qWait(300)
+learning=next(s for s in w.property("shelves") if s["key"]=="learning")
+assert learning["rows"][0]["title"]=="Course Atlas" and learning["rows"][0]["name"]=="Lesson 1.mp4", learning["rows"][0]
+w.go(1)
+w.setVideoView("courses")
+QTest.qWait(300)
+cards=w.property("courseCards")
+assert [c["name"] for c in cards]==["Course Atlas"], cards
+assert w.findChild(QObject,"courseView").property("visible") and not w.findChild(QObject,"grid").property("visible")
+grab("courses")
+w.openCourse(cards[0]["id"])
+QTest.qWait(300)
+assert w.findChild(QObject,"courseHead").property("visible")
+assert w.findChild(QObject,"courseTitle").property("text")=="Course Atlas"
+assert [r["name"] for r in lib.results]==["Lesson 1.mp4","Lesson 2.mp4","Lesson 3.mp4"]
+grab("course_page")
+w.continueCourse()
+QTest.qWait(400)
+assert viewer.property("visible") and w.property("file")["name"]=="Lesson 1.mp4"
+assert lib.nextInFolder(w.property("file")["fid"])["name"]=="Lesson 2.mp4"
+viewer.close()
+QTest.qWait(300)
+lib.markWatched(cards[0]["id"],"Module 1",True)
+w.refreshAfterWatched()
+QTest.qWait(200)
+info=w.property("courseInfo")
+assert info["done"]==2 and info["next"]["name"]=="Lesson 3.mp4", info
+assert "2 of 3 lessons" in w.findChild(QObject,"courseLine").property("text")
+lib.markWatched(cards[0]["id"],"*",False)
+w.setVideoView("files")
+assert not w.findChild(QObject,"courseView").property("visible")
+shutil.rmtree(course_dir)
+assert not lib.change("scan")
+wait_scan()
+w.reload()
 w.resize(690,580)
 w.go(1)
 grab("narrow")

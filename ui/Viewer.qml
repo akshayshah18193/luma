@@ -303,7 +303,7 @@ Panel {
                     id:speedMenu
                     Repeater {
                         model:speeds
-                        MenuItem { required property var modelData; text:modelData+"\u00d7"; checkable:true; checked:video.playbackRate===modelData; onTriggered:video.playbackRate=modelData }
+                        MenuItem { required property var modelData; text:modelData+"\u00d7"; checkable:true; checked:video.playbackRate===modelData; onTriggered:{ video.playbackRate=modelData; library.setCourseSpeed(file.fid||"", modelData) } }
                     }
                 }
             }
