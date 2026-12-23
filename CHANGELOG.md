@@ -1,3 +1,16 @@
+# 0.10.0 Courses
+
+- Folders of lessons become courses. Luma starts from folders with learning videos and climbs through section-like folders (Module 1, Week 2, Chapter 3, 01 Basics...) to the course folder, so "Python/Module 1" and "Python/Module 2" make one course and "Study/Python" and "Study/Rust" make two. A course needs at least 3 lessons. Lessons are ordered naturally (Lesson 2 before Lesson 10); documents in the course folder are listed as its resources.
+- Videos has a Courses view: one card per course with its progress, time left and next lesson. Topic chips (AI, Machine learning, Programming, Cloud, Game development, Quantum computing, Finance, NSE/BSE) come from course and folder names, with no online lookup; library.json `topics` can add keywords or topics.
+- The course page lists lessons by section with progress, total and remaining time when video lengths are known, and Continue plays the next lesson: the one in progress, else the one after the last you finished. Mark a course, a section or a single video as watched or not. Rename a course, say a folder is not a course, or make any folder a course from a video's card menu. These choices are saved in library.json and follow folder renames.
+- When a lesson ends, Up next follows course order across sections. Keep learning on Home shows one card per unfinished course, most recently studied first. Playback speed is remembered per course.
+- Video lengths are read from MP4, MOV and MKV/WebM headers in the background, without playing them. meta.db moves to schema 2; it is rebuildable.
+- Bookmarks and notes: in a video press B for a bookmark or Shift+N for a note at the current time (Ctrl+Enter saves). The Bookmarks and notes panel lists both by time; click one to jump there, and edit or delete them. They are saved in Luma, never in the video, and follow renamed or moved files.
+- Search on Home and in Videos also finds your notes: the video appears with "Note 1:05" and the note's words, and opening it starts at that moment.
+- Export notes on a course page writes the course's notes to a Markdown file you choose (the Save dialog starts in Documents).
+- Label this folder, on any video or picture card, labels a folder and everything below it. A file you labeled yourself keeps its label, the deepest folder rule wins, and the notice offers Undo. Rules follow folder renames.
+- activity.db moves to schema 4 for bookmarks and notes. The old file is copied to activity.db.bak-3 first.
+
 # 0.9.0 Documents you can find
 
 - Search finds the words inside documents: PDF, Word, Excel, PowerPoint, OpenDocument, RTF, EPUB and text files, plus the readable text of old .doc, .xls and .ppt files. Name matches appear at once; matches inside documents follow a moment later, below them, each showing the matching line and where it is ("p. 3", "Slide 2", "Sheet: Budget"). Accents do not matter, and the last word is matched as you type.

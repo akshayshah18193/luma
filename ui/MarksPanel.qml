@@ -108,7 +108,7 @@ Rectangle {
                         Caption { text:row.modelData.time+(row.modelData.kind==="note"?"":"   ·   Bookmark"); color:mint; font.weight:600; Layout.fillWidth:true }
                         Label {
                             visible:!!row.modelData.text; Layout.fillWidth:true
-                            text:row.modelData.text; wrapMode:Text.Wrap; textFormat:Text.PlainText; maximumLineCount:6; elide:Text.ElideRight
+                            text:row.modelData.text; color:"#e6ebf2"; wrapMode:Text.Wrap; textFormat:Text.PlainText; maximumLineCount:6; elide:Text.ElideRight
                         }
                     }
                     IconBtn { visible:row.modelData.kind==="note"; symbol:"\uE70F"; hint:"Edit note"; onClicked:panel.editNote(row.modelData) }

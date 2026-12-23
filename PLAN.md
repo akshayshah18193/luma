@@ -13,7 +13,7 @@ Last updated: 2026-12-23. Phase 3 is built on branch `phase-3-durable`; phases 4
 | 3 | 0.8 | Nothing gets lost: version control, file identity across renames, playlists and queue | Shipped: v0.8.0 on GitHub |
 | R | - | Git, GitHub and release pipeline: see RELEASE_PLAN.md | Pipeline live, v0.8.0 published; ruleset not applied yet |
 | 4 | 0.9 | Documents you can find: full-text search and better document viewers | Done: ships as v0.9.0 when `phase-4-documents` is merged |
-| 5 | 0.10 | Courses: lessons, progress, bookmarks and notes | In progress on `phase-5-courses`: steps 1 and 2 of 5 done |
+| 5 | 0.10 | Courses: lessons, progress, bookmarks and notes | Built on `phase-5-courses` (0.10.0), waiting for its pull request |
 | 6 | 0.11 | Polish: picture-in-picture, codec messages, more photo dates, artist pictures | Planned |
 | 7 | 0.12 | Storage insight: duplicates and space, report only | Planned |
 | 8 | 1.0 | Stabilize and ship | Planned |
@@ -265,7 +265,7 @@ Status: in progress on branch `phase-5-courses` (started from `phase-4-documents
 | 2. Courses view, course page, Keep learning, next lesson, mark watched, speed | Done | Courses chip in Videos with course cards; `:course:<id>` results give the course page (lessons in course order, section names on each row, finished lessons full); header with Continue/Start, Mark watched (course or section), Rename (CoursePanel), Not a course or Remove course. Card menu: Mark as watched or not, Open course, Make this folder a course. Up next follows course order. Keep learning shows one card per unfinished course, most recently studied first. Speed is saved per course from the speed menu and [ ]. Tests: phase 5 library checks; UI test drives the Courses view, the page, Continue and Mark watched. |
 | 3. Bookmarks and notes (activity schema 4), note search, Markdown export | Done | activity.db schema 4 (backup `activity.db.bak-3`): `bookmarks` and `notes` tables, `notes_fts` (FTS5, accents folded) kept in step by triggers; both follow renames through `carry`. Video viewer: B adds a bookmark, Shift+N pauses and opens a note editor (Ctrl+Enter saves, Esc cancels, empty text deletes); the Bookmarks and notes panel (`ui/MarksPanel.qml`, button beside the speed) lists both by time, a row seeks, notes can be edited, both deleted. N no longer skips a lesson while typing a note; a closed editor hands the keyboard back (the UI test caught it keeping focus). Search in Home and Videos finds videos by their notes ("Note 1:05" with the snippet) and opening one starts at the note. Course menu: Export notes… writes Markdown (sections, lessons, `- [m:ss] note`; bookmarks are not exported) to a file chosen in a Save dialog that starts in Documents. Tests: phase 5 marks (CRUD, search, edits re-indexed, rename, restart, export, refusals) and the 3 to 4 upgrade; UI test drives B, Shift+N and the panel. A full local run once timed out on phase 3's live folder rename under load; phase 3 alone passed twice. |
 | 4. Folder label rules and topic chips | Done | library.json `rules` {folder: label} for Videos and Pictures, applied in `classify.describe` after automatic labels; the deepest rule wins and a file's own label wins over any rule; a picture label on a video folder changes nothing. Card menu **Label this folder** (labels plus Automatic, current rule checked); the notice offers **Undo** for 8 seconds (new `undoToast`). Rules follow folder renames. Rules change labels, not course membership: once a folder is a course, all its videos are lessons. Topics: `courses.TOPICS` keyword table (AI, Machine learning, Programming, Cloud, Game development, Quantum computing, Finance, NSE/BSE), whole-word matching on the course name and its folder and parent folder names, extended by library.json `topics`; course cards carry `topics`, and the Courses view shows a chip per topic found. Tests: phase 5 rules and topics; UI test drives Undo and the topic filter. |
-| 5. Docs, 0.10.0, Build | Next | |
+| 5. Docs, 0.10.0, Build | Done | VERSION 0.10.0, CHANGELOG, README.txt, README.md (Courses section, 3 new screenshots: courses, course-page, notes; shortcuts and data table). Screenshots found two fixes: note text color in the panel and "0 min" for times under a minute (now seconds). Build.bat: packaged selftest passed; release\Luma 134 MB, 599 files (0.9: 134 MB, 597). |
 
 ### 5.0 What the code already has (read before planning, 2026-12-23)
 - Videos are labeled Movies, Knowledge & Learning or Unsorted by `classify.category` (folder names first, then the file name; `LEARN` and `UNIT` patterns). Manual labels are per file in library.json `labels`.
@@ -361,6 +361,14 @@ Status: in progress on branch `phase-5-courses` (started from `phase-4-documents
 ## Backlog (unscheduled, keep modular and offline)
 
 OCR for screenshots and scanned PDFs, local semantic search, face grouping with explicit consent, similar-photo detection, movie metadata from local NFO files, backup and restore of library.json and activity.db, multiple profiles, a guided physical-organization tool (only with the full Agents.md safeguards).
+
+## Phase 5 outcome (2026-12-24)
+
+- Done: `courses.py` (detection, order, sections, resources, next lesson, summary, topics, folder renames); meta.db schema 2 with video lengths from MP4/MOV and MKV/WebM headers; the Courses view, course page, Continue, Mark watched, rename, Not a course and Make this folder a course; Keep learning course cards; Up next in course order; speed per course; bookmarks and notes (activity schema 4, backup `activity.db.bak-3`) with the side panel, note search and Markdown export; folder label rules with Undo; topic chips.
+- Tests: `test_upgrade.py` phase 5 (courses, marks, rules, topics, meta and activity upgrades), `inspect_ui.py` (Courses view, page, Continue, Mark watched, B and Shift+N, panel, topic filter, Undo), `check.py`, lint and the packaged selftest pass. CI green on steps 1 to 3 at the time of writing. One full local run timed out on phase 3's live folder rename under load; phase 3 alone passed twice.
+- Size: 134 MB, 599 files; within the 2 MB budget.
+- Changed from the plan: folder rules change labels but not course membership (once a folder is a course, all its videos are lessons); bookmarks are not exported, only notes; the Undo notice is a new popup beside the plain notice.
+- Not done, moved on: dragging lessons to reorder (backlog); topic chips on Home (only in the Courses view).
 
 ## Phase 4 outcome (2026-12-23)
 

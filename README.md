@@ -71,7 +71,27 @@ needed.
 - When a video ends, the next episode or lesson in the same folder plays after a countdown you can cancel.
 - Speed from 0.5x to 2x, audio track choice, embedded subtitles and `.srt`/`.vtt` files beside the video.
 - Automatic categories (Movies, Knowledge & Learning, Unsorted) from folder and file names, which you can
-  change per file.
+  change per file, or for a whole folder with **Label this folder** (your per-file labels still win, and
+  the notice offers Undo).
+
+### Courses
+
+| | |
+|---|---|
+| ![Courses view with progress and the next lesson](docs/images/courses.png) | ![A course page with sections, progress and Continue](docs/images/course-page.png) |
+| ![Bookmarks and notes beside a lesson](docs/images/notes.png) | |
+
+- Folders of lessons become **courses**: "Python/Module 1" and "Python/Module 2" make one course, and
+  "Study/Python" and "Study/Rust" make two. Lessons are in natural order, and documents in the course folder
+  are its resources.
+- A **Courses** view with progress, time left and the next lesson, filtered by topic chips (AI, Machine
+  learning, Programming, Cloud, Finance, NSE/BSE and more) taken from course and folder names.
+- A **course page** with sections, **Continue**, and Mark watched for a course, a section or one video.
+  Rename a course, say a folder is not a course, or make any folder one.
+- **Bookmarks and notes** at any moment of a lesson (`B`, `Shift+N`), listed beside the video. Search finds
+  your notes and opens the lesson at the note; **Export notes** writes a course's notes to Markdown.
+- Up next follows course order, Keep learning on Home shows your unfinished courses, and playback speed is
+  remembered per course.
 
 ### Music
 
@@ -140,9 +160,9 @@ Luma keeps everything it knows in `%LOCALAPPDATA%\LumaLocal`. Your media folders
 
 | File | Holds | If deleted |
 |---|---|---|
-| `library.json` | Your folders, left-out folders, playlists and manual labels | Luma starts empty; your files are untouched |
+| `library.json` | Your folders, left-out folders, playlists, manual labels, folder rules and course choices | Luma starts empty; your files are untouched |
 | `index.db` | The file index | Rebuilt by the next scan |
-| `activity.db` | Favorites, watch progress, play history, the saved queue and PDF reading places | Those reset; your files are untouched |
+| `activity.db` | Favorites, watch progress, play history, the saved queue, PDF reading places, bookmarks and notes | Those reset; your files are untouched |
 | `text.db` | The searchable text of your documents, at most 1 GB | Documents are read again in the background |
 | `meta.db`, `covers\` | Photo dates, song tags and album covers | Read again in the background |
 | `thumbs\` | Thumbnails, up to 256 MB (Clear thumbnails in Manage folders) | Made again when needed |
@@ -150,7 +170,7 @@ Luma keeps everything it knows in `%LOCALAPPDATA%\LumaLocal`. Your media folders
 
 - Damaged databases are set aside as `*.damaged-<time>` and rebuilt rather than overwritten.
 - Before an upgrade changes `activity.db`, Luma saves a copy (`activity.db.bak-1` for 0.8, `activity.db.bak-2`
-  for 0.9).
+  for 0.9, `activity.db.bak-3` for 0.10).
 - Show in folder only selects a file in File Explorer. Luma opens a file in another program only when you
   choose Open in app on a document and confirm.
 - Cloud placeholders (for example OneDrive "online only" files) may make Windows download them when they
@@ -169,7 +189,8 @@ Press `F1` or `?` in Luma for the full list.
 | `Space` or `K`, `Left` and `Right` | Play or pause, seek 10 seconds |
 | `F` | Fullscreen video |
 | `[` and `]` | Video speed |
-| `N` | Next episode |
+| `N` | Next episode or lesson |
+| `B`, `Shift+N` | Bookmark, or a note at the current time (`Ctrl+Enter` saves) |
 | `P`, `R`, `I` | Slideshow, rotate view, details (pictures) |
 | `S`, `R`, `Q` | Shuffle, repeat, Up next (music) |
 | `Alt+Up`, `Alt+Down`, `Delete` | Arrange a playlist |
@@ -192,11 +213,11 @@ Press `F1` or `?` in Luma for the full list.
 ## Roadmap
 
 The full plan, with goals, tests and decisions for each phase, is in [PLAN.md](PLAN.md). Past releases are
-in [CHANGELOG.md](CHANGELOG.md); 0.9 brought search inside documents, the PDF reader and real previews.
+in [CHANGELOG.md](CHANGELOG.md); 0.9 brought search inside documents, the PDF reader and real previews, and
+0.10 brought courses, bookmarks and notes.
 
 | Release | Theme | What it brings |
 |---|---|---|
-| 0.10 | **Courses** | Lesson folders become courses with progress, a Next lesson button across modules, bookmarks and timestamped notes you can search and export to Markdown. Label a whole folder at once. |
 | 0.11 | **Polish** | Picture-in-picture video, clear messages for files that will not play, photo dates for HEIC, PNG and WebP, artist pictures, ASS/SSA subtitle text, scans that resume after closing, and a music sleep timer. |
 | 0.12 | **Storage insight** | Duplicate files, where your space goes, and folder health. Report only: nothing is ever deleted. |
 | 1.0 | **Stable** | Tested on 250,000 files, crash and upgrade recovery tests, accessibility with Narrator and keyboard only, a diagnostics page, an optional installer and a signed build. |
@@ -241,10 +262,11 @@ regenerates the images in `docs/images`.
 | `library.py` | The object the window talks to: scanning, live folders, moves, thumbnails, user changes |
 | `views.py`, `playqueue.py`, `playlists.py` | Sorting, search and Home rows; the play queue; playlists |
 | `app.py`, `store.py`, `watch.py`, `moves.py` | Scanner, file index, Windows change notices, move detection |
-| `activity.py`, `meta.py`, `thumbs.py` | Favorites, progress and reading places; tags and photo dates; thumbnails |
+| `activity.py`, `meta.py`, `thumbs.py` | Favorites, progress, reading places, bookmarks and notes; tags, photo dates and video lengths; thumbnails |
+| `courses.py` | Course detection, lesson order, progress, topics and folder renames for course choices |
 | `docread.py`, `textindex.py`, `opener.py` | Document text and previews; the text index and its reader; Open in app checks |
 | `classify.py`, `subtitles.py`, `sound.py`, `equalizer.c` | Categories, subtitle files, the equalizer |
-| `Main.qml`, `ui/`, `City.qml`, `Orbit.qml` | The Qt Quick interface (`ui/PdfViewer.qml`, `ui/DocPreview.qml` for documents) |
+| `Main.qml`, `ui/`, `City.qml`, `Orbit.qml` | The Qt Quick interface (`ui/PdfViewer.qml`, `ui/DocPreview.qml` for documents, `ui/MarksPanel.qml` for bookmarks and notes) |
 | `docfixtures.py`, `bench_text.py` | Generated test documents; the document search benchmark |
 | `scripts/` | Lint, packaging, release notes, version and size checks, screenshots |
 | `.github/workflows/` | Checks on every pull request and the release pipeline |

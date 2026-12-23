@@ -177,6 +177,7 @@ ApplicationWindow {
     function continueCourse() { if (courseInfo.lessons) openResult(courseInfo.nextIndex || 0) }
     function refreshAfterWatched() { updateResults(true); refreshShelves() }
     function durationText(ms) {
+        if (ms < 59500) return Math.max(1, Math.round(ms / 1000)) + " s"
         let m = Math.round(ms / 60000)
         return m >= 60 ? Math.floor(m / 60) + " h " + (m % 60) + " min" : m + " min"
     }

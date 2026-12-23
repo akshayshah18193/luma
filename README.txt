@@ -1,4 +1,4 @@
-Luma Desktop 0.9.0  |  Windows x64
+Luma Desktop 0.10.0  |  Windows x64
 
 Extract the whole Windows ZIP and double-click Luma.exe. Keep _internal
 beside it. In the development folder, double-click Start.bat. Close any
@@ -114,7 +114,21 @@ so closing Luma at the wrong moment loses nothing.
 Upgrading to 0.8 copies activity.db to activity.db.bak-1 first. Luma 0.7
 cannot read the upgraded activity.db; restore the backup to go back.
 Upgrading to 0.9 copies it to activity.db.bak-2 first, for the same
-reason: 0.8 cannot read the new reading places.
+reason: 0.8 cannot read the new reading places. Upgrading to 0.10
+copies it to activity.db.bak-3 first; 0.9 cannot read bookmarks and notes.
+
+Folders of lessons become courses. Videos > Courses shows one card per
+course with progress, time left and the next lesson; topic chips filter
+them. A course page lists lessons by section, Continue plays the next
+lesson, and Mark watched works on a course, a section or one video. The
+card menu can make any folder a course; the course menu renames it,
+says it is not a course, or exports its notes. Up next follows course
+order, and playback speed is remembered per course. In a video, B adds
+a bookmark and Shift+N a note at the current time (Ctrl+Enter saves);
+the Bookmarks and notes panel jumps to them. Search also finds your
+notes and opens the video at the note. Export notes writes Markdown to
+a file you choose. Label this folder on a card labels a whole folder;
+your own per-file labels still win, and the notice offers Undo.
 
 PDFs open in Luma's reader: type a page number, zoom with the buttons,
 Ctrl+wheel or Ctrl+= / Ctrl+- / Ctrl+0, fit the width or the page, jump

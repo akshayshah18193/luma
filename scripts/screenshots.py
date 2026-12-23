@@ -172,9 +172,12 @@ def music():
 CLIPS = [("Videos/Mandelbrot zoom.mp4", "mandelbrot=size=640x360:rate=24"),
          ("Videos/Game of life.mp4", "life=size=640x360:rate=24:mold=10:ratio=0.2:death_color=#1d1e33:life_color=#a5ff79"),
          ("Videos/Colour test.mp4", "testsrc2=size=640x360:rate=24"),
-         ("Videos/Lessons/Course 01 - Getting started.mp4", "smptehdbars=size=640x360:rate=24"),
-         ("Videos/Lessons/Course 02 - Colour basics.mp4", "rgbtestsrc=size=640x360:rate=24"),
-         ("Videos/Lessons/Course 03 - Light and shadow.mp4", "gradients=size=640x360:rate=24:speed=0.05")]
+         ("Videos/Colour and light course/Module 1 - Basics/Lesson 01 - Getting started.mp4", "smptehdbars=size=640x360:rate=24"),
+         ("Videos/Colour and light course/Module 1 - Basics/Lesson 02 - Colour basics.mp4", "rgbtestsrc=size=640x360:rate=24"),
+         ("Videos/Colour and light course/Module 2 - Light/Lesson 03 - Light and shadow.mp4",
+          "gradients=size=640x360:rate=24:speed=0.05"),
+         ("Videos/Colour and light course/Module 2 - Light/Lesson 04 - Golden hour.mp4",
+          "gradients=size=640x360:rate=24:speed=0.02:c0=#ff9a3c:c1=#3c1f5c")]
 
 
 def videos():
@@ -184,7 +187,8 @@ def videos():
     for name, source in CLIPS:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", source, "-t", "8",
+        seconds = "120" if "course" in name else "8"      # lessons long enough to be part-watched
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", source, "-t", seconds,
                         "-c:v", "mpeg4", "-q:v", "4", str(path)], check=True)
 
 
@@ -420,6 +424,27 @@ def render():
     shot("search-inside", 1.5)
     w.findChild(QObject, "searchField").setProperty("text", "")
     w.updateResults(False)
+    # Courses: some progress, a few notes, then the Courses view, the course page and the notes panel.
+    course = lib.courses("")[0]
+    lessons = lib.course_by_id()[course["id"]]["lessons"]
+    lib.setWatched(lessons[0]["fid"], True)
+    lib.savePosition(lessons[1]["fid"], 48000, 120000)
+    lib.addMark("bookmark", lessons[1]["fid"], 12000, "")
+    lib.addMark("note", lessons[1]["fid"], 31000, "Warm colours advance, cool colours recede.")
+    lib.addMark("note", lessons[1]["fid"], 74000, "Try the palette exercise with three colours only.")
+    w.go(1)
+    w.setVideoView("courses")
+    shot("courses", 2.0)
+    w.openCourse(course["id"])
+    shot("course-page", 1.5)
+    w.openAt(1)
+    QTest.qWait(1500)
+    w.findChild(QObject, "video").pause()
+    w.findChild(QObject, "marksPanel").setProperty("visible", True)
+    shot("notes", 1.0)
+    viewer.close()
+    QTest.qWait(400)
+    w.setVideoView("files")
     w.resize(760, 720)
     QTest.qWait(1500)
     w.go(1)
