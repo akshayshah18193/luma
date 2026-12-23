@@ -1,3 +1,14 @@
+# 0.8.0 Nothing gets lost
+
+- Moving or renaming files, or whole folders, keeps their favorites, watch progress, play history, labels, playlist places, song tags and thumbnails. Live folders use the renames Windows reports, which also tells identical files apart. Rescans match a removed and an added file only when size, modified date, extension and name or folder leave exactly one candidate.
+- A moved file keeps its Recently added date and is reported as moved instead of new and removed.
+- Moves found by a scan are saved in index.db in the same transaction as the file changes and cleared once user data follows them, so a crash in between is recovered on the next start.
+- Playlists play in the order you arrange. Move songs up or down, remove them, and rename or delete playlists. Alt+Up, Alt+Down and Delete work on the selected song. Names starting with ":" are refused because Luma uses them internally.
+- The play queue, the current song and its position are saved. After a restart the song waits, paused, where you stopped. Songs that are gone or offline are skipped.
+- activity.db moves to schema 2 for the saved queue. The old file is copied to activity.db.bak-1 first.
+- desktop.py is split into classify.py, subtitles.py, views.py, playqueue.py, playlists.py, moves.py and library.py. test_upgrade.py runs per phase (`test_upgrade.py 3`), each in its own profile, and reports every failing phase.
+- The project is now a git repository.
+
 # 0.7 Live folders and a lighter app
 
 - Folders on internal drives update by themselves. New, changed, renamed and deleted files appear within about two seconds, with a short notice, and the grid keeps its scroll position. Luma reads only Windows change notices (ReadDirectoryChangesW) and never opens files for this. Manage folders marks these folders Live.

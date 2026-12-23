@@ -7,7 +7,7 @@ a file for as long as it keeps its path. A damaged file is renamed, not deleted.
 import sqlite3
 import time
 
-SCHEMA = 1
+SCHEMA = 2                 # 1: progress, plays, favorites. 2: saved play queue.
 RESUME_MIN = 15_000        # ms. Shorter positions start from the beginning.
 FINISHED_TAIL = 0.94       # Fraction watched that counts as finished.
 
@@ -34,6 +34,13 @@ class Activity:
         if version > SCHEMA:
             db.close()
             raise sqlite3.OperationalError("newer activity file")
+        if 0 < version < SCHEMA:
+            # User data: keep a copy of the old file before changing its layout.
+            backup = self.path.with_name(f"{self.path.name}.bak-{version}")
+            if not backup.exists():
+                with sqlite3.connect(backup) as copy:
+                    db.backup(copy)
+                copy.close()
         if version < SCHEMA:
             db.executescript(f"""
                 CREATE TABLE IF NOT EXISTS progress(
@@ -45,6 +52,11 @@ class Activity:
                     fid TEXT PRIMARY KEY, added INTEGER NOT NULL) WITHOUT ROWID;
                 CREATE INDEX IF NOT EXISTS progress_updated ON progress(updated);
                 CREATE INDEX IF NOT EXISTS plays_last ON plays(last);
+                CREATE TABLE IF NOT EXISTS queue(
+                    kind INTEGER NOT NULL, pos INTEGER NOT NULL, fid TEXT NOT NULL,
+                    PRIMARY KEY(kind, pos)) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS queue_place(
+                    id INTEGER PRIMARY KEY CHECK(id = 0), current INTEGER NOT NULL, position INTEGER NOT NULL);
                 PRAGMA user_version = {SCHEMA};
             """)
         return db
@@ -110,6 +122,47 @@ class Activity:
             return False
         self.write("INSERT INTO favorites VALUES (?, ?)", (fid, int(time.time())))
         return True
+
+    # Play queue: kind 0 is the playing order, kind 1 the order before shuffling.
+
+    def save_queue(self, playing, original):
+        if not self.db:
+            return
+        try:
+            with self.db:
+                self.db.execute("DELETE FROM queue")
+                for kind, fids in ((0, playing), (1, original)):
+                    self.db.executemany("INSERT INTO queue VALUES (?, ?, ?)",
+                                        ((kind, n, fid) for n, fid in enumerate(fids)))
+        except sqlite3.Error:
+            pass
+
+    def save_place(self, current, position):
+        self.write("INSERT INTO queue_place VALUES (0, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+                   "current = excluded.current, position = excluded.position", (int(current), int(position)))
+
+    def load_queue(self):
+        """(playing fids, original fids, current index, position in ms)."""
+        lists = ([], [])
+        for kind, fid in self.read("SELECT kind, fid FROM queue ORDER BY kind, pos"):
+            if kind in (0, 1):
+                lists[kind].append(fid)
+        place = self.read("SELECT current, position FROM queue_place WHERE id = 0")
+        current, position = place[0] if place else (0, 0)
+        return lists[0], lists[1], current, position
+
+    def carry(self, moved):
+        """Re-key rows of files that moved, {old fid: new fid}. Done in two steps so swapped names work."""
+        if not self.db or not moved:
+            return
+        pairs = [("~" + new, old) for old, new in moved.items()]
+        try:
+            with self.db:
+                for table in ("progress", "plays", "favorites", "queue"):
+                    self.db.executemany(f"UPDATE OR REPLACE {table} SET fid = ? WHERE fid = ?", pairs)
+                    self.db.execute(f"UPDATE OR REPLACE {table} SET fid = substr(fid, 2) WHERE fid LIKE '~%'")
+        except sqlite3.Error:
+            pass
 
     def forget(self, fid):
         for table in ("progress", "plays"):

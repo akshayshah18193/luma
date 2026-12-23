@@ -1,0 +1,9 @@
+* text=auto
+*.bat text eol=crlf
+*.py text eol=lf
+*.qml text eol=lf
+*.md text eol=lf
+*.ico binary
+*.png binary
+*.dll binary
+*.zip binary

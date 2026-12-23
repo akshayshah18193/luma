@@ -216,6 +216,27 @@ class Thumbs(QObject):
             self.current = None
             self.player.stop()
 
+    def rekey(self, moved):
+        """Thumbnails follow files that moved, {old fid: new fid}. Names start with the 24-character id."""
+        try:
+            names = [e.name for e in os.scandir(self.folder)
+                     if e.name[:24] in moved and e.name.endswith((".jpg", ".none"))]
+        except OSError:
+            return
+        staged = []
+        for name in names:                         # two steps, so files that swapped names work too
+            temp = "~" + moved[name[:24]] + name[24:]
+            try:
+                os.replace(self.folder / name, self.folder / temp)
+                staged.append(temp)
+            except OSError:
+                pass
+        for temp in staged:
+            try:
+                os.replace(self.folder / temp, self.folder / temp[1:])
+            except OSError:
+                pass
+
     def usage(self):
         total = count = 0
         for entry in os.scandir(self.folder):

@@ -1,0 +1,286 @@
+"""Read-only views over the library: sorted sections, queries, music groups, Home rows and the photo timeline.
+
+Views is a mixin for Library. It reads self.pools, self.by_id, self.activity and friends, and never writes
+user data."""
+import time
+from operator import itemgetter
+
+from PySide6.QtCore import Slot, QUrl, QAbstractListModel, QModelIndex, Qt, QByteArray
+
+from classify import natural
+
+FAVORITES = ":favorites"
+ALBUM = ":album:"
+ARTIST = ":artist:"
+TIMELINE_KIND, TIMELINE_TITLE, TIMELINE_SUB, TIMELINE_ITEMS, TIMELINE_YEAR = range(Qt.UserRole + 1, Qt.UserRole + 6)
+
+
+class Timeline(QAbstractListModel):
+    """Month headers and rows of photos. Rows are built only when a view asks for them,
+    so a library of 100,000 photos costs one pass to group and nothing per hidden row."""
+
+    def __init__(self):
+        super().__init__()
+        self.rows = []          # (kind, title, subtitle, start, end, year)
+        self.items = []
+        self.years = []
+
+    def roleNames(self):
+        return {TIMELINE_KIND: QByteArray(b"kind"), TIMELINE_TITLE: QByteArray(b"title"),
+                TIMELINE_SUB: QByteArray(b"sub"), TIMELINE_ITEMS: QByteArray(b"items"),
+                TIMELINE_YEAR: QByteArray(b"year")}
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def data(self, index, role):
+        if not index.isValid() or not 0 <= index.row() < len(self.rows):
+            return None
+        kind, title, sub, start, end, year = self.rows[index.row()]
+        if role == TIMELINE_KIND:
+            return kind
+        if role == TIMELINE_TITLE:
+            return title
+        if role == TIMELINE_SUB:
+            return sub
+        if role == TIMELINE_YEAR:
+            return year
+        if role == TIMELINE_ITEMS:
+            return [dict(fid=i["fid"], n=start + k, title=i["title"]) for k, i in enumerate(self.items[start:end])]
+        return None
+
+    def build(self, items, columns):
+        columns = max(1, columns)
+        rows, years = [], []
+        month, start = None, 0
+
+        def flush(end):
+            if month is None:
+                return
+            count = end - start
+            rows.append(("month", time.strftime("%B %Y", time.localtime(items[start]["taken"])),
+                         f"{count} photo{'s' if count != 1 else ''}", start, start, month[0]))
+            for a in range(start, end, columns):
+                rows.append(("row", "", "", a, min(end, a + columns), month[0]))
+
+        for n, item in enumerate(items):
+            t = time.localtime(item["taken"])
+            key = (t.tm_year, t.tm_mon)
+            if key != month:
+                flush(n)
+                if not years or years[-1]["year"] != t.tm_year:
+                    years.append(dict(year=t.tm_year, row=len(rows)))
+                month, start = key, n
+        flush(len(items))
+        self.beginResetModel()
+        self.rows, self.items, self.years = rows, items, years
+        self.endResetModel()
+
+
+class Views:
+    @Slot(str, result=QUrl)
+    def cover(self, folder):
+        return self.source(self.art[folder]) if folder in self.art else QUrl()
+
+    @Slot(str, result="QVariantList")
+    def foldersFor(self, section):
+        return self.folders[section]
+
+    def natural(self, text):
+        key = self.nat.get(text)
+        if key is None:
+            key = self.nat[text] = natural(text)
+        return key
+
+    def ordered(self, section, order):
+        """Each section is sorted once per order and reused until the index or labels change."""
+        rows = self.sorted.get((section, order))
+        if rows is None:
+            pool, nat = self.pools[section], self.natural
+            if order in (2, 7):
+                rows = sorted(pool, key=lambda i: nat(i["title"]), reverse=order == 7)
+            elif order == 5:
+                rows = sorted(pool, key=lambda i: (nat(i["folder"]), nat(i["title"])))
+            elif order == 6:
+                rows = sorted(pool, key=lambda i: (nat(i["label"]), nat(i["title"])))
+            elif order == 9:
+                rows = sorted(pool, key=itemgetter("indexed", "modified"), reverse=True)
+            else:
+                # Photos sort by the date they were taken. For other files that is the modified date.
+                field = {0: "taken", 1: "taken", 3: "size", 4: "ext", 8: "size"}[order]
+                rows = sorted(pool, key=itemgetter(field), reverse=order in (0, 3))
+            self.sorted[(section, order)] = rows
+        return rows
+
+    def decorate(self, rows, progress=None):
+        """Copies with per-viewer state. Every row has the same keys for QML models."""
+        progress = self.activity.progress() if progress is None else progress
+        favs = self.favs
+        return [dict(i, fav=i["fid"] in favs, progress=progress.get(i["fid"], 0.0)) for i in rows]
+
+    @Slot(str, str, str, str, str, int, int, result='QVariantMap')
+    def query(self, section, term, label, ext, playlist, order, limit):
+        term = term.casefold()
+        folder = self.folder
+        rows = self.ordered(section, order)
+        if playlist == FAVORITES:
+            keep = self.favs
+            rows = [i for i in rows if i["fid"] in keep]
+        elif playlist.startswith(ALBUM):
+            key = playlist[len(ALBUM):]
+            rows = sorted((i for i in self.pools["Music"] if i["akey"] == key),
+                          key=lambda i: (i["disc"], i["track"] or 9999, self.natural(i["name"])))
+        elif playlist.startswith(ARTIST):
+            name = playlist[len(ARTIST):].casefold()
+            rows = sorted((i for i in self.pools["Music"] if name in (i["artist"].casefold(), i["albumartist"].casefold())),
+                          key=lambda i: (-(i["year"] or 0), self.natural(i["album"]), i["disc"], i["track"] or 9999))
+        elif playlist:
+            # A playlist keeps the order the user arranged, whatever the section's sort.
+            rows = self.arranged(playlist)
+            if section != "Home":
+                rows = [i for i in rows if i["section"] == section]
+        if term or folder or label or ext:
+            find = self.find
+            rows = [i for i in rows if (not term or term in find.get(i["fid"], ""))
+                    and (not folder or folder == i["folder"])
+                    and (not label or i["label"] == label)
+                    and (not ext or i["ext"] == ext)]
+        self.results = rows
+        return dict(rows=self.decorate(rows[:limit]), total=len(rows),
+                    extensions=self.extensions[section])
+
+    @Slot(int, int, result='QVariantMap')
+    def resultWindow(self, n, span):
+        """Rows around position n of the current results, so the viewer can step through all of them."""
+        total = len(self.results)
+        if not total:
+            return dict(rows=[], offset=0, total=0)
+        n = max(0, min(total - 1, n))
+        start = max(0, min(n - span // 2, total - span))
+        return dict(rows=self.decorate(self.results[start:start + span]), offset=start, total=total)
+
+    @Slot(int)
+    def layoutTimeline(self, columns):
+        self.timeline.build(self.results, columns)
+
+    @Slot(result='QVariantList')
+    def timelineYears(self):
+        return self.timeline.years
+
+    def music_groups(self):
+        if self.album_cache is None:
+            albums, artists = {}, {}
+            for i in self.pools.get("Music", []):
+                a = albums.get(i["akey"])
+                if a is None:
+                    a = albums[i["akey"]] = dict(key=i["akey"], album=i["album"], artist=i["albumartist"],
+                                                 count=0, year=0, art=i["art"], fid=i["fid"], folder=i["folder"],
+                                                 artists=set())
+                a["count"] += 1
+                a["year"] = max(a["year"], i["year"] or 0)
+                a["artists"].add(i["artist"])
+                if not a["art"] and i["art"]:
+                    a["art"] = i["art"]
+                for name in {i["artist"], i["albumartist"]} - {""}:
+                    p = artists.get(name.casefold())
+                    if p is None:
+                        p = artists[name.casefold()] = dict(name=name, count=0, albums=set(), art="", fid=i["fid"])
+                    p["count"] += 1
+                    p["albums"].add(i["akey"])
+                    if not p["art"] and i["art"]:
+                        p["art"] = i["art"]
+            for a in albums.values():
+                if not a["art"] and a["folder"] in self.art:
+                    a["art"] = self.source(self.art[a["folder"]]).toString()
+                names = a.pop("artists")
+                if not a["artist"]:          # no album artist tag: one track artist, or several
+                    a["artist"] = next(iter(names)) if len(names) == 1 else "Various artists"
+            for p in artists.values():
+                p["albums"] = len(p["albums"])
+            nat = self.natural
+            self.album_cache = (sorted(albums.values(), key=lambda a: nat(a["album"])),
+                                sorted(artists.values(), key=lambda p: nat(p["name"])))
+        return self.album_cache
+
+    @Slot(str, result='QVariantList')
+    def albums(self, term):
+        term = term.casefold()
+        rows = self.music_groups()[0]
+        return [a for a in rows if term in a["album"].casefold() or term in a["artist"].casefold()] if term else rows
+
+    @Slot(str, result='QVariantList')
+    def artists(self, term):
+        term = term.casefold()
+        rows = self.music_groups()[1]
+        return [p for p in rows if term in p["name"].casefold()] if term else rows
+
+    @Slot(str, result='QVariantMap')
+    def album(self, key):
+        return next((a for a in self.music_groups()[0] if a["key"] == key), {})
+
+    @Slot(str, result='QVariantMap')
+    def nextInFolder(self, fid):
+        """The next video in the same folder by natural name order, like the next episode or lesson."""
+        item = self.by_id.get(fid)
+        if not item or item["section"] != "Videos":
+            return {}
+        siblings = sorted((i for i in self.pools["Videos"] if i["folder"] == item["folder"]),
+                          key=lambda i: self.natural(i["name"]))
+        for a, b in zip(siblings, siblings[1:]):
+            if a is item:
+                return self.decorate([b])[0]
+        return {}
+
+    def pick(self, fids, limit, sections=None):
+        out = []
+        for fid in fids:
+            item = self.by_id.get(fid)
+            if item and (sections is None or item["section"] in sections):
+                out.append(item)
+                if len(out) >= limit:
+                    break
+        return out
+
+    def on_this_day(self):
+        today = time.localtime()
+        key = (id(self.snapshot), today.tm_yday)
+        if not self.memories or self.memories[0] != key:
+            found = []
+            for item in self.ordered("Pictures", 0):
+                t = time.localtime(item["taken"])
+                if t.tm_mon == today.tm_mon and t.tm_mday == today.tm_mday and t.tm_year < today.tm_year:
+                    found.append(item)
+                    if len(found) >= 60:
+                        break
+            self.memories = (key, found)
+        return self.memories[1]
+
+    @Slot(result='QVariantList')
+    def shelves(self):
+        """Home rows built from real records only. Empty rows are left out."""
+        progress = self.activity.progress()
+        recent = self.activity.recent()
+        out = []
+
+        def add(key, title, subtitle, kind, rows, section, filter=""):
+            if rows:
+                out.append(dict(key=key, title=title, subtitle=subtitle, kind=kind, section=section,
+                                filter=filter, rows=self.decorate(rows, progress)))
+        add("continue", "Continue watching", "Pick up where you left off", "video",
+            self.pick(self.activity.in_progress(), 20, ("Videos",)), "Videos")
+        add("added", "Recently added", "New in your folders", "mixed", self.ordered("Home", 9)[:24], "Home")
+        add("favorites", "Favorites", "Everything you love, in one place", "mixed",
+            self.pick(self.activity.favorites(), 30), "Home", FAVORITES)
+        memories = self.on_this_day()
+        if memories:
+            add("memories", "On this day", "Photos from past years", "photo", memories[:24], "Pictures")
+        else:
+            add("photos", "Recent photos", "Latest pictures", "photo", self.ordered("Pictures", 0)[:24], "Pictures")
+        add("played", "Recently played", "Your music", "music", self.pick(recent, 24, ("Music",)), "Music")
+        learning = [i for i in self.ordered("Videos", 0) if i["label"] == "Knowledge & Learning"][:24]
+        add("learning", "Keep learning", "Courses and lessons", "video", learning, "Videos", "Knowledge & Learning")
+        add("movies", "Movies", "From your collection", "video",
+            [i for i in self.ordered("Videos", 0) if i["label"] == "Movies"][:24], "Videos", "Movies")
+        add("docs", "Jump back in", "Recent documents", "doc",
+            self.pick(recent, 16, ("Documents",)) or self.ordered("Documents", 0)[:16], "Documents")
+        return out

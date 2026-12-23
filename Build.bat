@@ -21,3 +21,6 @@ if errorlevel 1 (
 )
 echo Packaged selftest passed.
 rmdir /s /q "%LOCALAPPDATA%"
+
+rem Portable ZIP and checksums in release\. Pass --source to add a source zip made with git archive.
+.venv\Scripts\python.exe scripts\package.py %* || exit /b 1

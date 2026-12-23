@@ -50,6 +50,6 @@ Rectangle {
             text:compact?"+":"+   Manage folders"; font.capitalization:Font.MixedCase
             Accessible.name:"Manage folders"; onClicked:sources.open()
         }
-        Caption { visible:!compact; text:"●   Offline    /    v0.7"; color:mint; Layout.leftMargin:16; Layout.bottomMargin:14 }
+        Caption { visible:!compact; text:"●   Offline    /    v"+appVersion; color:mint; Layout.leftMargin:16; Layout.bottomMargin:14 }
     }
 }

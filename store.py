@@ -47,6 +47,10 @@ def connect(path):
                 );
                 PRAGMA user_version = {SCHEMA};
             """)
+        # Moves found by a scan wait here until the user data that follows them has been updated,
+        # so a crash in between loses nothing. Older Luma versions ignore the table.
+        db.execute("CREATE TABLE IF NOT EXISTS moves(old TEXT PRIMARY KEY, new TEXT NOT NULL, path TEXT NOT NULL)"
+                   " WITHOUT ROWID")
         return db
     except BaseException:
         db.close()
@@ -78,10 +82,11 @@ def load(path):
             _set_aside(path)
 
 
-def save(path, files, upserts, removed, summary, full=False):
+def save(path, files, upserts, removed, summary, full=False, moves=None):
     """Apply one scan in a single transaction. full=True rewrites every row.
 
-    summary=None records a live update: rows change but no scan is logged."""
+    summary=None records a live update: rows change but no scan is logged.
+    moves {old fid: (new fid, old path)} are kept until forget_moves confirms they were applied."""
     with closing(connect(path)) as db, db:
         if full:
             db.execute("DELETE FROM files")
@@ -90,8 +95,26 @@ def save(path, files, upserts, removed, summary, full=False):
             db.executemany("DELETE FROM files WHERE fid = ?", ((fid,) for fid in removed))
         db.executemany("INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?, ?, ?, ?)",
                        ((fid, *files[fid]) for fid in upserts))
+        if moves:
+            # Follow chains: a file that moved twice before its data was updated goes to its newest place.
+            db.executemany("UPDATE moves SET new = ? WHERE new = ?", ((new, old) for old, (new, _) in moves.items()))
+            db.executemany("INSERT OR REPLACE INTO moves VALUES (?, ?, ?)",
+                           ((old, new, p) for old, (new, p) in moves.items()))
+            db.execute("DELETE FROM moves WHERE old = new")
         if summary is None:
             return
         db.execute("INSERT INTO scans(scanned, seconds, count, folders, errors, added, changed, removed) "
                    "VALUES (:scanned, :seconds, :count, :folders, :errors, :added, :changed, :removed)", summary)
         db.execute("DELETE FROM scans WHERE id <= (SELECT MAX(id) FROM scans) - 100")
+
+
+def load_moves(path):
+    """Moves recorded by an earlier session whose user data was not updated yet."""
+    with closing(connect(path)) as db:
+        return {old: (new, p) for old, new, p in db.execute("SELECT old, new, path FROM moves")}
+
+
+def forget_moves(path, moves):
+    """The user data for these moves was updated. Entries changed since then stay."""
+    with closing(connect(path)) as db, db:
+        db.executemany("DELETE FROM moves WHERE old = ? AND new = ?", ((old, new) for old, (new, _) in moves.items()))

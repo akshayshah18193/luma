@@ -26,6 +26,7 @@ stop=threading.Event()
 pause=threading.Event()      # set while a scan is paused
 publish=threading.Lock()     # one writer of files and index.db at a time: full scans and live updates
 delta=None                   # (before, after, upserts, removed) of the last live update, for incremental views
+moves={}                     # {old fid: (new fid, old path)} found by scans, waiting for user data to follow
 index_path=home/'index.db'
 index_mode='pending'  # pending, synced, rewrite (last save failed) or off (newer schema)
 
@@ -38,6 +39,7 @@ def load():
         files, last = store.load(index_path)
         status.update(last)
         index_mode = 'synced'
+        moves.update(store.load_moves(index_path))
     except store.NewerIndex:
         index_mode = 'off'
         status['message'] = 'Index created by a newer Luma. Using a temporary index.'
@@ -160,18 +162,56 @@ def walk(top, found, seen, failed, skip, counting):
     return True
 
 
-def persist(upserts, removed, summary):
-    """Write changed rows to index.db. Callers hold publish."""
+def persist(upserts, removed, summary, found=None):
+    """Write changed rows and new moves to index.db. Callers hold publish."""
     global index_mode
     if index_mode == 'off':
         return
     import store
     try:
-        store.save(index_path, files, upserts, removed, summary, full=index_mode != 'synced')
+        store.save(index_path, files, upserts, removed, summary, full=index_mode != 'synced', moves=found)
         index_mode = 'synced'
     except Exception:
         index_mode = 'rewrite'
         status['message'] = 'Could not save the index. It will be rebuilt on the next scan.'
+
+
+def follow(previous, found, upserts, removed, counts, hints=()):
+    """Pair removed files with added ones that are the same file in a new place. Callers hold publish.
+
+    A moved file keeps its first-indexed date and is counted as moved rather than new and removed.
+    Returns the new moves {old fid: (new fid, old path)} and records them for Library.carry."""
+    import moves as matcher
+    added = [fid for fid in upserts if fid not in previous]
+    pairs = matcher.match(previous, found, removed, added, hints)
+    for old, new in pairs.items():
+        found[new][5] = previous[old][5]
+    counts['added'] -= len(pairs)
+    counts['removed'] -= len(pairs)
+    counts['moved'] = len(pairs)
+    found_moves = {old: (new, previous[old][0]) for old, new in pairs.items()}
+    matcher.compose(moves, found_moves)
+    return found_moves
+
+
+def take_moves():
+    """Moves waiting to be applied to user data. Called on the main thread by Library.refresh."""
+    with publish:
+        pending = dict(moves)
+        moves.clear()
+    return pending
+
+
+def forget_moves(done):
+    """User data now follows these moves: drop them from index.db."""
+    if not done or index_mode != 'synced':
+        return
+    import store
+    try:
+        with publish:
+            store.forget_moves(index_path, done)
+    except Exception:
+        pass                          # applied twice at worst, which changes nothing
 
 
 def scan(roots):
@@ -201,13 +241,14 @@ def scan(roots):
             now = int(time.time())
             previous = files
             upserts, removed, counts = merge(previous, found, failed, now)
+            found_moves = follow(previous, found, upserts, removed, counts)
             if upserts or removed:
                 files = found
                 delta = None
             summary = dict(scanned=now, seconds=round(time.perf_counter() - started, 3), count=status['count'],
                            folders=status['folders'], errors=status['errors'], **counts)
             status.update(summary)
-            persist(upserts, removed, summary)
+            persist(upserts, removed, summary, found_moves)
     except Exception:
         status['message'] = 'Scan failed. Previous index retained.'
     finally:
@@ -219,10 +260,11 @@ def scan(roots):
         status['busy'] = False
 
 
-def update(paths):
+def update(paths, renames=()):
     """Apply live changes without a full rescan.
 
     Each path is a file or folder that Windows reported as created, changed, renamed or removed.
+    renames are (old path, new path) pairs Windows reported, used to recognize moved files.
     Files are stat'ed, folders are listed, and records under paths that no longer exist are dropped.
     Returns counts, or None when nothing changed."""
     global files, delta
@@ -268,6 +310,7 @@ def update(paths):
         upserts, removed, counts = merge(before, found, failed, int(time.time()))
         if not upserts and not removed:
             return None
+        found_moves = follow(previous, found, upserts, removed, counts, renames)
         after = dict(previous)
         for fid in removed:
             del after[fid]
@@ -276,7 +319,7 @@ def update(paths):
         files = after
         delta = (previous, after, upserts, removed)
         status['count'] = len(after)
-        persist(upserts, removed, None)
+        persist(upserts, removed, None, found_moves)
     return counts
 
 def checked_path(fid):

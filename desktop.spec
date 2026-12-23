@@ -30,11 +30,29 @@ def keep(entry):
     return not UNUSED.search(entry[0].replace("\\", "/"))
 
 
+import sys
+sys.path.insert(0, SPECPATH)
+from version import VERSION, numbers
+from PyInstaller.utils.win32.versioninfo import (VSVersionInfo, FixedFileInfo, StringFileInfo, StringTable,
+                                                 StringStruct, VarFileInfo, VarStruct)
+
+# File properties of Luma.exe (Explorer > Properties > Details), from the VERSION file.
+version_info = VSVersionInfo(
+    ffi=FixedFileInfo(filevers=numbers(), prodvers=numbers(), mask=0x3F, flags=0x0, OS=0x40004,
+                      fileType=0x1, subtype=0x0, date=(0, 0)),
+    kids=[StringFileInfo([StringTable("040904B0", [
+              StringStruct("CompanyName", "Luma"), StringStruct("FileDescription", "Luma personal library"),
+              StringStruct("FileVersion", VERSION), StringStruct("InternalName", "Luma"),
+              StringStruct("LegalCopyright", "Copyright (c) 2026 Akshay Shah. MIT License."),
+              StringStruct("OriginalFilename", "Luma.exe"), StringStruct("ProductName", "Luma"),
+              StringStruct("ProductVersion", VERSION)])]),
+          VarFileInfo([VarStruct("Translation", [1033, 1200])])])
+
 a = Analysis(
     ['desktop.py'],
     pathex=[],
     binaries=[('luma_eq.dll', '.')],
-    datas=[('luma.ico', '.'), ('Main.qml', '.'), ('Orbit.qml', '.'), ('City.qml', '.'), ('ui/*.qml', 'ui')],
+    datas=[('luma.ico', '.'), ('VERSION', '.'), ('Main.qml', '.'), ('Orbit.qml', '.'), ('City.qml', '.'), ('ui/*.qml', 'ui')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -65,6 +83,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=['luma.ico'],
+    version=version_info,
 )
 coll = COLLECT(
     exe,

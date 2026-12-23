@@ -566,6 +566,18 @@ class Meta:
             self.db.executemany(f"insert or replace into meta({', '.join(names)}) values ({', '.join('?' * len(names))})",
                                 [tuple(d.get(k) for k in names) for d in batch])
 
+    def rekey(self, moved):
+        """Details follow files that moved, {old fid: new fid}, so their tags are not read again."""
+        if not self.db or not moved:
+            return
+        try:
+            with self.db:
+                self.db.executemany("update or replace meta set fid=? where fid=?",
+                                    [("~" + new, old) for old, new in moved.items()])
+                self.db.execute("update or replace meta set fid=substr(fid, 2) where fid like '~%'")
+        except sqlite3.Error:
+            pass
+
     def forget(self, fids):
         if self.db and fids:
             with self.db:

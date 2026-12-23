@@ -1,15 +1,108 @@
-"""Regression checks using synthetic audio and disposable folders."""
-import os
-import tempfile
+"""Regression checks using synthetic audio and disposable folders.
+
+Run all phases:      python test_upgrade.py
+Run some phases:     python test_upgrade.py 1 3
+Each phase gets its own temporary profile. A failing phase is reported and the next one still runs."""
 import math
+import os
+import struct
+import sys
+import tempfile
+import time
+import traceback
 from array import array
 from pathlib import Path
 
-with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
-    os.environ["LOCALAPPDATA"] = profile
-    import app
-    from desktop import Library
+PROFILE = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+os.environ["LOCALAPPDATA"] = PROFILE.name
+BASE = Path(PROFILE.name).resolve()
+
+import app                                          # noqa: E402  (reads LOCALAPPDATA on import)
+from desktop import Library                         # noqa: E402
+from PySide6.QtCore import QCoreApplication, QBuffer, QIODevice  # noqa: E402
+from PySide6.QtGui import QImage, QColor            # noqa: E402
+
+qapp = QCoreApplication.instance() or QCoreApplication([])
+
+
+def use_profile(name):
+    """Point Luma at a fresh, empty profile and return a folder for that phase's fixtures."""
+    home = BASE / name / "LumaLocal"
+    home.mkdir(parents=True)
+    app.home, app.config, app.index_path = home, home / "library.json", home / "index.db"
+    app.state = dict(roots=[], lists={}, labels={}, exclude=[])
+    app.files, app.delta, app.index_mode = {}, None, "pending"
+    if hasattr(app, "moves"):
+        app.moves.clear()
+    app.status.update(busy=False, count=0, errors=0, message="", paused=False)
+    app.stop.clear()
+    app.pause.clear()
+    return BASE / name
+
+
+def wait(condition, what, seconds=15):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        qapp.processEvents()
+        if condition():
+            return
+        time.sleep(0.02)
+    raise TimeoutError(f"{what}: status={app.status}")
+
+
+def live_watching(root):
+    """True when Windows change notices can be used for root. Otherwise the live checks are reported as skipped."""
+    import watch
+    if watch.watchable(str(root)):
+        return True
+    print(f"SKIPPED: {Path(root).drive} cannot be watched on this machine, so live-watching checks do not run")
+    return False
+
+
+def png(color):
+    image = QImage(64, 64, QImage.Format_RGB32)
+    image.fill(QColor(color))
+    buffer = QBuffer()
+    buffer.open(QIODevice.WriteOnly)
+    image.save(buffer, "PNG")
+    return bytes(buffer.data())
+
+
+def id3(title, artist, album, track, cover=None):
+    def frame(name, payload):
+        return name.encode() + struct.pack(">I", len(payload)) + b"\x00\x00" + payload
+    body = b"".join(frame(n, b"\x03" + v.encode()) for n, v in
+                    (("TIT2", title), ("TPE1", artist), ("TALB", album), ("TRCK", str(track))))
+    if cover:
+        body += frame("APIC", b"\x00image/png\x00\x03\x00" + cover)
+    size = len(body)
+    syncsafe = bytes(((size >> 21) & 127, (size >> 14) & 127, (size >> 7) & 127, size & 127))
+    return b"ID3\x03\x00\x00" + syncsafe + body + b"\xff\xfb\x90\x00" * 64
+
+
+def exif_jpeg(stamp, camera):
+    make, model, stamp = b"Acme\x00", camera.encode() + b"\x00", stamp.encode() + b"\x00"
+    data_off = 8 + 2 + 3 * 12 + 4
+    exif_off = data_off + len(make) + len(model)
+    tiff = b"II*\x00" + struct.pack("<IH", 8, 3)
+    tiff += struct.pack("<HHII", 0x010F, 2, len(make), data_off)
+    tiff += struct.pack("<HHII", 0x0110, 2, len(model), data_off + len(make))
+    tiff += struct.pack("<HHII", 0x8769, 4, 1, exif_off) + struct.pack("<I", 0) + make + model
+    tiff += struct.pack("<H", 1) + struct.pack("<HHII", 0x9003, 2, len(stamp), exif_off + 18) + struct.pack("<I", 0) + stamp
+    image = QImage(80, 60, QImage.Format_RGB32)
+    image.fill(QColor("#3070a0"))
+    buffer = QBuffer()
+    buffer.open(QIODevice.WriteOnly)
+    image.save(buffer, "JPG")
+    raw = bytes(buffer.data())
+    return raw[:2] + b"\xff\xe1" + struct.pack(">H", len(tiff) + 8) + b"Exif\x00\x00" + tiff + raw[2:]
+
+
+# ---------------------------------------------------------------- phase 0: 0.4 to 0.5 foundations
+
+def phase_0():
     from sound import Filter, BANDS
+    import sqlite3
 
     for index, hz in enumerate(BANDS):
         samples = array("f", (0.05 * math.sin(i * math.tau * hz / 48000)
@@ -26,7 +119,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
             assert dsp.bands[index][12] > 0
     print("Flat pass-through and +/-6 dB gain passed on all bands")
 
-    root = Path(profile).resolve() / "Media"
+    base = use_profile("Phase0")
+    root = base / "Media"
     lessons = root / "Movies" / "Lessons"
     lessons.mkdir(parents=True)
     for name in ("Lesson 10.mp4", "Lesson 2.mp4", "Lesson 1.mp4"):
@@ -67,8 +161,6 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
     assert query()[0]["size"]==7 and query()[0]["label"]=="Movies"
     print("Overlap, cancellation, offline root, rescans, folder filters, sorting and labels passed")
 
-    import sqlite3
-    import time
     stamp = app.files[fid][5]
     saved = dict(app.files)
     app.files = {}
@@ -93,7 +185,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
     assert len(app.files) == 5 and app.files[fid][5] == stamp
     print("Index persistence, incremental changes and first-indexed dates passed")
 
-    drive = Path(profile).resolve() / "Drive"
+    drive = base / "Drive"
     drive.mkdir()
     (drive/"away.mp3").write_bytes(b"song")
     app.state["roots"].append(str(drive))
@@ -159,10 +251,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
     lib.markPlayed(song)
     assert {s["key"]: s for s in lib.shelves()}["played"]["rows"][0]["fid"] == song
     lib.shutdown()
-    from desktop import Library as Fresh
-    again = Fresh()
+    again = Library()
     assert again.isFavorite(vid) and again.activity.resume_at(vid) == 0
-    assert not again.toggleFavorite(vid) or True
     again.shutdown()
     print("Favorites, resume positions, history and home rows passed")
 
@@ -174,49 +264,13 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
     assert [i["fid"] for i in lib.queue] == [str(n) for n in range(20)] and back == 5
     print("Shuffle keeps the current track and restores order")
 
-    # Phase 1: photo dates, song tags, albums, timeline, next episode and subtitles.
-    import struct, time
-    from PySide6.QtCore import QCoreApplication, QBuffer, QIODevice
-    from PySide6.QtGui import QImage, QColor
-    qapp = QCoreApplication.instance() or QCoreApplication([])
 
-    def png(color):
-        image = QImage(64, 64, QImage.Format_RGB32)
-        image.fill(QColor(color))
-        buffer = QBuffer()
-        buffer.open(QIODevice.WriteOnly)
-        image.save(buffer, "PNG")
-        return bytes(buffer.data())
+# ---------------------------------------------------------------- phase 1 (0.6)
 
-    def id3(title, artist, album, track, cover=None):
-        def frame(name, payload):
-            return name.encode() + struct.pack(">I", len(payload)) + b"\x00\x00" + payload
-        body = b"".join(frame(n, b"\x03" + v.encode()) for n, v in
-                        (("TIT2", title), ("TPE1", artist), ("TALB", album), ("TRCK", str(track))))
-        if cover:
-            body += frame("APIC", b"\x00image/png\x00\x03\x00" + cover)
-        size = len(body)
-        syncsafe = bytes(((size >> 21) & 127, (size >> 14) & 127, (size >> 7) & 127, size & 127))
-        return b"ID3\x03\x00\x00" + syncsafe + body + b"\xff\xfb\x90\x00" * 64
-
-    def exif_jpeg(stamp, camera):
-        make, model, stamp = b"Acme\x00", camera.encode() + b"\x00", stamp.encode() + b"\x00"
-        data_off = 8 + 2 + 3 * 12 + 4
-        exif_off = data_off + len(make) + len(model)
-        tiff = b"II*\x00" + struct.pack("<IH", 8, 3)
-        tiff += struct.pack("<HHII", 0x010F, 2, len(make), data_off)
-        tiff += struct.pack("<HHII", 0x0110, 2, len(model), data_off + len(make))
-        tiff += struct.pack("<HHII", 0x8769, 4, 1, exif_off) + struct.pack("<I", 0) + make + model
-        tiff += struct.pack("<H", 1) + struct.pack("<HHII", 0x9003, 2, len(stamp), exif_off + 18) + struct.pack("<I", 0) + stamp
-        image = QImage(80, 60, QImage.Format_RGB32)
-        image.fill(QColor("#3070a0"))
-        buffer = QBuffer()
-        buffer.open(QIODevice.WriteOnly)
-        image.save(buffer, "JPG")
-        raw = bytes(buffer.data())
-        return raw[:2] + b"\xff\xe1" + struct.pack(">H", len(tiff) + 8) + b"Exif\x00\x00" + tiff + raw[2:]
-
-    p1 = Path(profile).resolve() / "Phase1"
+def phase_1():
+    """Photo dates, song tags, albums, timeline, next episode and subtitles."""
+    from desktop import TIMELINE_ITEMS, TIMELINE_TITLE
+    p1 = use_profile("Phase1")
     album_dir, loose, photos, show = p1 / "Albums" / "Blue", p1 / "Loose", p1 / "Camera", p1 / "Show S01"
     for d in (album_dir, loose, photos, show):
         d.mkdir(parents=True)
@@ -238,16 +292,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
     app.scan(app.state["roots"])
     lib = Library()
     lib.refresh()
-
-    def settle():
-        for _ in range(500):
-            qapp.processEvents()
-            if not lib.reader.busy and not getattr(lib, "pending", None):
-                qapp.processEvents()
-                return
-            time.sleep(0.01)
-        raise TimeoutError("metadata reader did not finish")
-    settle()
+    wait(lambda: not lib.reader.busy and not getattr(lib, "pending", None), "metadata reader")
+    qapp.processEvents()
     songs = {r["title"]: r for r in lib.query("Music", "", "", "", "", 2, 60)["rows"]}
     assert set(songs) == {"First Song", "Second Song", "Third Song", "Moonlight"}, set(songs)
     assert songs["First Song"]["artist"] == "The Testers" and songs["First Song"]["album"] == "Blue Album"
@@ -273,7 +319,6 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
     kinds = [model.rows[k][0] for k in range(model.rowCount())]
     assert kinds == ["month", "row", "month", "row", "month", "row"], kinds
     assert [y["year"] for y in lib.timelineYears()] == [2021, 2019, 2016]
-    from desktop import TIMELINE_ITEMS, TIMELINE_TITLE
     assert model.data(model.index(0), TIMELINE_TITLE) == "March 2021"
     assert model.data(model.index(1), TIMELINE_ITEMS)[0]["n"] == 0
     window = lib.resultWindow(2, 2)
@@ -301,9 +346,16 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
     assert all(p.read_bytes() == data for p, data in originals.items()), "source files must not change"
     print("Photo dates, song tags, albums, timeline, next episode and subtitles passed")
 
-    # Phase 2: exclusions, pause and resume, live folder watching with incremental views.
-    import json, shutil, store
-    p2 = Path(profile).resolve() / "Phase2"
+
+# ---------------------------------------------------------------- phase 2 (0.7)
+
+def phase_2():
+    """Exclusions, pause and resume, live folder watching with incremental views, idle thumbnails."""
+    import json
+    import shutil
+    import threading
+    import store
+    p2 = use_profile("Phase2")
     for d in ("Keep", "Backup", "Many"):
         (p2 / d).mkdir(parents=True)
     (p2 / "Keep" / "one.mp4").write_bytes(b"v")
@@ -311,29 +363,17 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
     (p2 / "Backup" / "old.pdf").write_bytes(b"%PDF")
     for i in range(2000):
         (p2 / "Many" / f"page {i}.txt").write_text("x")
-    app.state["roots"], app.state["exclude"] = [str(p2)], []
-    app.index_path.unlink()                  # an earlier check left an index from a "newer" Luma
-    app.index_mode = "rewrite"
+    app.state["roots"] = [str(p2)]
     app.scan(app.state["roots"])
     lib = Library()
     lib.refresh()
-
-    def wait(condition, what, seconds=15):
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
-            qapp.processEvents()
-            if condition():
-                return
-            time.sleep(0.02)
-        raise TimeoutError(f"{what}: status={app.status} live={lib.live_busy} dirty={sorted(lib.dirty)[:5]} "
-                           f"watchers={list(lib.watchers)} shown={sorted(n for n in names() if not n.startswith("page"))} files={sorted(os.path.basename(r[0]) for r in app.files.values() if "page" not in r[0])} updates={updates if "updates" in globals() else None}")
 
     def names(section="Home"):
         return {r["name"] for r in lib.query(section, "", "", "", "", 2, 5000)["rows"]}
 
     idle = lambda: not app.status["busy"]
     assert lib.change("exclude", str(p2)), "a registered folder itself cannot be left out"
-    assert lib.change("exclude", str(Path(profile))), "only folders inside a registered folder"
+    assert lib.change("exclude", str(BASE)), "only folders inside a registered folder"
     assert not lib.change("exclude", str(p2 / "Backup"))
     wait(idle, "exclusion rescan")
     lib.refresh()
@@ -361,48 +401,49 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
     assert app.status["message"].startswith("Cancelled") and len(app.files) == 2003
     app.stop.clear()
 
-    # Live watching: changes on disk reach the views without a rescan.
-    assert not lib.change("exclude", str(p2 / "Backup"))
-    wait(idle, "exclusion rescan")
-    lib.refresh()
-    assert str(p2) in lib.watchers, "internal drives are watched"
-    assert lib.refresh()["roots"][0]["watched"]
-    updates = []
-    lib.liveUpdated.connect(updates.append)
-    scans_before = store.load(app.index_path)[1]["scanned"]
-    (p2 / "Keep" / "two.mp4").write_bytes(b"vv")
-    (p2 / "Keep" / "one.mp4").unlink()
-    (p2 / "Keep" / "notes.txt").write_text("changed text")
-    (p2 / "Album").mkdir()
-    (p2 / "Album" / "tune.mp3").write_bytes(b"\xff\xfb\x90\x00" * 16)
-    (p2 / "Backup" / "secret.pdf").write_bytes(b"%PDF")          # excluded: must stay out
-    wait(lambda: updates and "two.mp4" in names() and "tune.mp3" in names() and "one.mp4" not in names(),
-         "live update")
-    assert "secret.pdf" not in names() and "old.pdf" not in names()
-    assert not app.status["busy"], "live changes do not start a full scan"
-    # Incremental views must equal a full rebuild of the same index.
-    fresh = Library()
-    fresh.refresh()
-    shape = lambda l: (sorted((i["fid"], i["name"], i["section"], i["size"]) for i in l.items),
-                       {s: len(p) for s, p in l.pools.items()}, l.per_root, l.extensions, l.folders, set(l.find))
-    assert shape(lib) == shape(fresh), "incremental refresh differs from a full rebuild"
-    fresh.shutdown()
-    saved, last = store.load(app.index_path)
-    assert {f: r[:5] for f, r in saved.items()} == {f: r[:5] for f, r in app.files.items()}, "index.db follows live changes"
-    assert last["scanned"] == scans_before, "live updates are not logged as scans"
-    # Renaming a folder moves its files; removing it drops them.
-    os.rename(p2 / "Album", p2 / "Album 2")
-    wait(lambda: any(r["path"].startswith(str(p2 / "Album 2")) for r in lib.query("Music", "", "", "", "", 2, 50)["rows"]),
-         "folder rename")
-    shutil.rmtree(p2 / "Album 2")
-    wait(lambda: "tune.mp3" not in names(), "folder removal")
-    lib.shutdown()
-    assert not lib.watchers
-    assert not any(t.name == "watch" and t.is_alive() for t in __import__("threading").enumerate())
-    print("Exclusions, scan pause and resume, live folder watching and incremental views passed")
+    if live_watching(p2):
+        # Live watching: changes on disk reach the views without a rescan.
+        assert not lib.change("exclude", str(p2 / "Backup"))
+        wait(idle, "exclusion rescan")
+        lib.refresh()
+        assert str(p2) in lib.watchers, "internal drives are watched"
+        assert lib.refresh()["roots"][0]["watched"]
+        updates = []
+        lib.liveUpdated.connect(updates.append)
+        scans_before = store.load(app.index_path)[1]["scanned"]
+        (p2 / "Keep" / "two.mp4").write_bytes(b"vv")
+        (p2 / "Keep" / "one.mp4").unlink()
+        (p2 / "Keep" / "notes.txt").write_text("changed text")
+        (p2 / "Album").mkdir()
+        (p2 / "Album" / "tune.mp3").write_bytes(b"\xff\xfb\x90\x00" * 16)
+        (p2 / "Backup" / "secret.pdf").write_bytes(b"%PDF")          # excluded: must stay out
+        wait(lambda: updates and "two.mp4" in names() and "tune.mp3" in names() and "one.mp4" not in names(),
+             "live update")
+        assert "secret.pdf" not in names() and "old.pdf" not in names()
+        assert not app.status["busy"], "live changes do not start a full scan"
+        # Incremental views must equal a full rebuild of the same index.
+        fresh = Library()
+        fresh.refresh()
+        shape = lambda l: (sorted((i["fid"], i["name"], i["section"], i["size"]) for i in l.items),
+                           {s: len(p) for s, p in l.pools.items()}, l.per_root, l.extensions, l.folders, set(l.find))
+        assert shape(lib) == shape(fresh), "incremental refresh differs from a full rebuild"
+        fresh.shutdown()
+        saved, last = store.load(app.index_path)
+        assert {f: r[:5] for f, r in saved.items()} == {f: r[:5] for f, r in app.files.items()}, "index.db follows live changes"
+        assert last["scanned"] == scans_before, "live updates are not logged as scans"
+        # Renaming a folder moves its files; removing it drops them.
+        os.rename(p2 / "Album", p2 / "Album 2")
+        wait(lambda: any(r["path"].startswith(str(p2 / "Album 2")) for r in lib.query("Music", "", "", "", "", 2, 50)["rows"]),
+             "folder rename")
+        shutil.rmtree(p2 / "Album 2")
+        wait(lambda: "tune.mp3" not in names(), "folder removal")
+        lib.shutdown()
+        assert not lib.watchers
+        assert not any(t.name == "watch" and t.is_alive() for t in threading.enumerate())
+        print("Exclusions, scan pause and resume, live folder watching and incremental views passed")
 
     # Idle thumbnails: made in the background for the newest pictures, held while busy, promoted when on screen.
-    p3 = Path(profile).resolve() / "Idle"
+    p3 = p2.parent / "Phase2 idle"
     p3.mkdir()
     for i in range(6):
         (p3 / f"shot {i}.png").write_bytes(png(f"#{40*i:02x}8040"))
@@ -423,9 +464,242 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
     # A card that comes on screen jumps ahead of the background queue.
     last = list(lib.thumbs.idle)[-1]
     fid = lib.thumbs.pending[last]
-    item = lib.by_id[fid]
     assert lib.thumb(fid) == "" and last not in lib.thumbs.idle
     wait(lambda: not lib.thumbs.idle and not lib.thumbs.pending, "idle thumbnails")
     assert made() - before == 6 and lib.thumb(fid).startswith("file:")
     lib.shutdown()
     print("Idle thumbnails passed")
+
+
+# ---------------------------------------------------------------- phase 3 (0.8)
+
+def phase_3():
+    """Moved and renamed files keep favorites, progress, history, labels, playlists, tags and thumbnails."""
+    import sqlite3
+    import store
+    import watch
+    from activity import Activity
+    p3 = use_profile("Phase3")
+    music, videos, photos, dups = p3 / "Music" / "Blue", p3 / "Videos", p3 / "Photos" / "Trip", p3 / "Dups"
+    for d in (music, videos, photos, dups / "One", dups / "Two"):
+        d.mkdir(parents=True)
+    (music / "a.mp3").write_bytes(id3("First Song", "The Testers", "Blue Album", 1))
+    (videos / "film.mp4").write_bytes(b"film" * 10)
+    (photos / "beach.png").write_bytes(png("#2288cc"))
+    for d in ("One", "Two"):                                   # identical twins: never matched
+        (dups / d / "twin.mp4").write_bytes(b"twin")
+        os.utime(dups / d / "twin.mp4", (1_600_000_000, 1_600_000_000))
+    originals = {p: p.read_bytes() for p in p3.rglob("*") if p.is_file()}
+    app.state["roots"] = [str(p3)]
+    real_watchable = watch.watchable
+    watch.watchable = lambda root: False                     # first part: changes arrive by rescan only
+    try:
+        app.scan(app.state["roots"])
+        lib = Library()
+        lib.refresh()
+        wait(lambda: not lib.reader.busy and not lib.pending, "metadata reader")
+        rows = {r["name"]: r for r in lib.query("Home", "", "", "", "", 2, 60)["rows"]}
+        song, film, beach = rows["a.mp3"]["fid"], rows["film.mp4"]["fid"], rows["beach.png"]["fid"]
+        twin = next(r["fid"] for r in rows.values() if r["path"].endswith(os.path.join("One", "twin.mp4")))
+        indexed = app.files[song][5]
+        assert lib.toggleFavorite(song) and lib.toggleFavorite(twin)
+        lib.savePosition(film, 120_000, 600_000)
+        lib.markPlayed(song)
+        assert not lib.change("label", "Movies", film)
+        assert not lib.change("create", "Mix", song)
+        lib.thumb(beach)
+        wait(lambda: lib.thumb(beach).startswith("file:"), "thumbnail")
+        thumbs = lambda fid: [p.name for p in (app.home / "thumbs").glob(fid + "-*.jpg")]
+        assert thumbs(beach)
+        time.sleep(1.1)                                        # a re-indexed file would get a later date
+
+        os.rename(music / "a.mp3", music / "renamed.mp3")                     # renamed in place
+        (videos / "Kept").mkdir()
+        os.rename(videos / "film.mp4", videos / "Kept" / "film.mp4")          # moved to another folder
+        os.rename(photos, photos.with_name("Trip 2024"))                     # folder renamed
+        for a, b in (("One", "Three"), ("Two", "Four")):                    # both twins moved: ambiguous
+            (dups / b).mkdir()
+            os.rename(dups / a / "twin.mp4", dups / b / "twin.mp4")
+        app.scan(app.state["roots"])
+        assert app.status["moved"] == 3 and app.status["added"] == 2 and app.status["removed"] == 2, app.status
+        assert store.load_moves(app.index_path), "moves wait in index.db until applied"
+        moved = []
+        lib.filesMoved.connect(moved.append)
+        lib.refresh()
+        assert len(moved) == 1 and len(moved[0]) == 3 and not store.load_moves(app.index_path)
+        rows = {r["path"]: r for r in lib.query("Home", "", "", "", "", 2, 60)["rows"]}
+        song2 = rows[str(music / "renamed.mp3")]["fid"]
+        film2 = rows[str(videos / "Kept" / "film.mp4")]["fid"]
+        beach2 = rows[str(photos.with_name("Trip 2024") / "beach.png")]["fid"]
+        assert moved[0] == {song: song2, film: film2, beach: beach2}
+        assert lib.isFavorite(song2) and not lib.isFavorite(song)
+        assert lib.resumeAt(film2) == 120_000 and lib.resumeAt(film) == 0
+        assert lib.activity.recent()[0] == song2
+        assert rows[str(videos / "Kept" / "film.mp4")]["label"] == "Movies" and film not in app.state["labels"]
+        assert app.state["lists"]["Mix"] == [str(music / "renamed.mp3")]
+        assert lib.query("Music", "", "", "", "Mix", 0, 60)["total"] == 1
+        assert app.files[song2][5] == indexed, "a moved file keeps its first-indexed date"
+        assert rows[str(music / "renamed.mp3")]["title"] == "First Song" and not lib.pending, "tags are not read again"
+        assert thumbs(beach2) and not thumbs(beach), "thumbnails follow"
+        twin3 = next(f for f, r in app.files.items() if r[0].endswith(os.path.join("Three", "twin.mp4")))
+        assert not lib.isFavorite(twin3), "ambiguous twins are never matched"
+        lib.shutdown()
+        print("Rescan: renamed, moved and folder-renamed files keep their data; twins stay unmatched")
+
+        # Crash after the scan saved the moves but before user data followed them: the next start applies them.
+        os.rename(music / "renamed.mp3", music / "again.mp3")
+        app.scan(app.state["roots"])
+        app.moves.clear()
+        app.files = {}
+        app.load()
+        assert app.moves, "pending moves are read back from index.db"
+        lib = Library()
+        lib.refresh()
+        song3 = next(f for f, r in app.files.items() if r[0].endswith("again.mp3"))
+        assert lib.isFavorite(song3) and app.state["lists"]["Mix"] == [str(music / "again.mp3")]
+        assert not store.load_moves(app.index_path)
+        lib.shutdown()
+        print("Moves saved before a crash are applied on the next start")
+    finally:
+        watch.watchable = real_watchable
+
+    if live_watching(p3):
+        # Live: a renamed folder holding two identical files is only solvable with the rename Windows reports.
+        show = p3 / "Show"
+        for season in ("S1", "S2"):
+            (show / season).mkdir(parents=True)
+            (show / season / "episode.mp4").write_bytes(b"same")
+            os.utime(show / season / "episode.mp4", (1_600_000_000, 1_600_000_000))
+        app.scan(app.state["roots"])
+        lib = Library()
+        lib.refresh()
+        assert str(p3) in lib.watchers
+        eps = sorted(f for f, r in app.files.items() if r[0].endswith("episode.mp4"))
+        for fid in eps:
+            lib.toggleFavorite(fid)
+        lib.savePosition(eps[0], 90_000, 600_000)
+        before = {app.files[f][0]: f for f in eps}
+        os.rename(show, p3 / "Show renamed")
+        wait(lambda: any("Show renamed" in r[0] for r in app.files.values()) and not app.moves, "live folder rename")
+        lib.refresh()
+        after = {r[0]: f for f, r in app.files.items() if r[0].endswith("episode.mp4")}
+        for path, old in before.items():
+            new = after[path.replace("Show", "Show renamed", 1)]
+            assert lib.isFavorite(new), path
+            assert (lib.resumeAt(new) == 90_000) == (old == eps[0])
+        lib.shutdown()
+        print("Live folder renames keep data for identical files, using the rename Windows reports")
+
+    # activity.db 1 -> 2: backed up first, data kept, safe to run twice.
+    home = use_profile("Phase3 upgrade") / "LumaLocal"
+    old = home / "activity.db"
+    with sqlite3.connect(old) as db:
+        db.executescript("""CREATE TABLE progress(fid TEXT PRIMARY KEY, position INTEGER NOT NULL,
+            duration INTEGER NOT NULL, updated INTEGER NOT NULL, finished INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+            CREATE TABLE plays(fid TEXT PRIMARY KEY, count INTEGER NOT NULL, last INTEGER NOT NULL) WITHOUT ROWID;
+            CREATE TABLE favorites(fid TEXT PRIMARY KEY, added INTEGER NOT NULL) WITHOUT ROWID;
+            INSERT INTO favorites VALUES ('abc', 1); PRAGMA user_version = 1;""")
+    db.close()
+    for _ in range(2):
+        a = Activity(old)
+        assert a.favorites() == ["abc"] and a.db.execute("PRAGMA user_version").fetchone()[0] == 2
+        a.save_queue(["x", "y"], ["y", "x"])
+        a.close()
+    backup = home / "activity.db.bak-1"
+    with sqlite3.connect(backup) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert db.execute("SELECT fid FROM favorites").fetchall() == [("abc",)]
+    db.close()
+    print("activity.db upgrade keeps a backup and the data")
+
+    # Playlists: arranged order, moving past offline tracks, removing, renaming and deleting.
+    import json
+    pl = use_profile("Phase3 playlists")
+    for n, name in enumerate(("a", "b", "c", "d")):
+        (pl / f"{name}.mp3").write_bytes(id3(f"Song {name}", "Band", "LP", n + 1))
+    list_originals = {p: p.read_bytes() for p in pl.rglob("*.mp3")}
+    app.state["roots"] = [str(pl)]
+    app.scan(app.state["roots"])
+    lib = Library()
+    lib.refresh()
+    fid = {r["name"][0]: r["fid"] for r in lib.query("Music", "", "", "", "", 2, 60)["rows"]}
+    assert lib.change("create", ":odd") and lib.change("create", "  ") , "reserved and empty names are refused"
+    assert not lib.change("create", "Road", fid["c"])
+    for k in "ab":
+        assert not lib.change("toggle", "Road", fid[k])
+    order = lambda name="Road", sort=2: [r["name"][0] for r in lib.query("Music", "", "", "", name, sort, 60)["rows"]]
+    assert order() == ["c", "a", "b"] and order(sort=7) == ["c", "a", "b"], "a playlist keeps its own order"
+    assert not lib.movePlaylistTrack("Road", fid["b"], -1) and order() == ["c", "b", "a"]
+    assert not lib.movePlaylistTrack("Road", fid["c"], -1) and order() == ["c", "b", "a"], "first stays first"
+    ghost = str(pl / "offline.mp3")
+    app.state["lists"]["Road"].insert(2, ghost)                   # a track on an unplugged drive
+    assert not lib.movePlaylistTrack("Road", fid["a"], -1)
+    assert app.state["lists"]["Road"] == [str(pl / "c.mp3"), str(pl / "a.mp3"), ghost, str(pl / "b.mp3")]
+    assert not lib.removeFromPlaylist("Road", fid["c"]) and order() == ["a", "b"]
+    assert lib.removeFromPlaylist("Road", fid["d"]), "a track not in the playlist"
+    assert not lib.change("create", "Gym")
+    assert lib.renamePlaylist("Road", "Gym") and lib.renamePlaylist("Road", ":x") and lib.renamePlaylist("Nope", "New")
+    assert not lib.renamePlaylist("Road", "Trip") and list(app.state["lists"]) == ["Trip", "Gym"], "renamed in place"
+    saved = json.loads(app.config.read_text("utf8"))["lists"]
+    assert saved["Trip"] == [str(pl / "a.mp3"), ghost, str(pl / "b.mp3")] and "Road" not in saved
+    assert not lib.deletePlaylist("Gym") and lib.deletePlaylist("Gym") and list(app.state["lists"]) == ["Trip"]
+    print("Playlists keep their order; move, remove, rename and delete are saved")
+
+    # The play queue survives a restart, follows a renamed track and skips one that is gone.
+    tracks = [fid[k] for k in "abcd"]
+    assert lib.enqueueList(tracks, 2, False) == 2
+    lib.saveQueuePlace(2, 42_000)
+    lib.shutdown()
+    lib = Library()
+    lib.refresh()
+    assert lib.restoreQueue() == dict(index=2, position=42_000)
+    assert [i["fid"] for i in lib.queue] == tracks
+    assert lib.setShuffle(True, 2) == 0 and lib.queue[0]["fid"] == fid["c"]
+    lib.saveQueuePlace(0, 5_000)
+    lib.shutdown()
+    os.rename(pl / "c.mp3", pl / "c2.mp3")                       # the current track is renamed
+    app.scan(app.state["roots"])
+    lib = Library()
+    lib.refresh()
+    c2 = next(f for f, r in app.files.items() if r[0].endswith("c2.mp3"))
+    assert lib.restoreQueue() == dict(index=0, position=5_000) and lib.queue[0]["fid"] == c2
+    assert lib.setShuffle(False, 0) == 2 and [i["fid"] for i in lib.queue] == [fid["a"], fid["b"], c2, fid["d"]]
+    lib.saveQueuePlace(2, 7_000)
+    lib.shutdown()
+    (pl / "c2.mp3").rename(pl.parent / "c2.mp3")                  # the current track leaves the library
+    app.scan(app.state["roots"])
+    lib = Library()
+    lib.refresh()
+    assert lib.restoreQueue() == dict(index=2, position=0), "the next track takes its place, from the start"
+    assert [i["fid"] for i in lib.queue] == [fid["a"], fid["b"], fid["d"]]
+    lib.shutdown()
+    (pl.parent / "c2.mp3").rename(pl / "c.mp3")
+    assert all(p.read_bytes() == data for p, data in list_originals.items()), "source files must not change"
+    print("The play queue is restored after a restart, follows renames and skips missing tracks")
+
+    assert all(p.read_bytes() == data for p, data in originals.items() if p.exists()), "source files must not change"
+    moved_bytes = {(p3 / "Music" / "Blue" / "again.mp3").read_bytes(), (p3 / "Videos" / "Kept" / "film.mp4").read_bytes()}
+    assert moved_bytes == {originals[music / "a.mp3"], originals[videos / "film.mp4"]}
+
+
+PHASES = {name[6:]: fn for name, fn in globals().items() if name.startswith("phase_") and callable(fn)}
+
+
+def main(selected):
+    failed = []
+    for key in selected or sorted(PHASES, key=int):
+        print(f"--- phase {key}")
+        try:
+            PHASES[key]()
+        except Exception:
+            traceback.print_exc()
+            failed.append(key)
+            print(f"--- phase {key} FAILED")
+    print("All phases passed" if not failed else f"Failed phases: {', '.join(failed)}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    code = main(sys.argv[1:])
+    PROFILE.cleanup()
+    sys.exit(code)

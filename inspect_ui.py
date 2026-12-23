@@ -61,6 +61,11 @@ engine.load(QUrl.fromLocalFile(str(BASE / "Main.qml")))
 w=engine.rootObjects()[0]
 lib.attach(w)
 from PySide6.QtTest import QTest
+from PySide6.QtMultimedia import QMediaDevices
+# Hosted CI runners have no sound device. Then the EQ and meter checks are skipped and reported, nothing else.
+AUDIO=bool(QMediaDevices.audioOutputs()) and not os.environ.get("LUMA_NO_AUDIO")
+if not AUDIO:
+    print("SKIPPED: no audio output device, so EQ, meter and audio sink checks do not run")
 QTest.qWait(400)
 assert w.property("result")["total"]==4, "Saved index should appear during the startup scan"
 app.status["busy"]=False
@@ -136,13 +141,16 @@ for page in [4,3,2]:
 lib.clearThumbs()
 assert lib.thumbUsage()["count"]==0
 w.playAt(lib.enqueue(False,0))
-wait_until(lambda: lib.eq.device and lib.eq.sink.processedUSecs()>0)
 audio=w.findChild(QObject,"audio")
-assert audio.property("duration")>0
-assert w.property("hasEQ") and lib.eq.device
-w.setGains([5,2,0,-1,0])
-assert lib.eq.filter.bands[0][0] > 1
-assert lib.eq.sink.processedUSecs()>0
+if AUDIO:
+    wait_until(lambda: lib.eq.device and lib.eq.sink.processedUSecs()>0)
+    assert audio.property("duration")>0
+    assert w.property("hasEQ") and lib.eq.device
+    w.setGains([5,2,0,-1,0])
+    assert lib.eq.filter.bands[0][0] > 1
+    assert lib.eq.sink.processedUSecs()>0
+else:
+    wait_until(lambda: audio.property("duration")>0)
 grab("music")
 w.go(2)
 w.setMusicView("albums")
@@ -162,6 +170,34 @@ QTest.qWait(250)
 assert queue.property("opened") and queue.property("total")==lib.queueLength()
 assert lib.enqueueSection(False)==0 and lib.queueLength()==lib.refresh()["counts"]["Music"]
 queue.close()
+# A user playlist shows as a list in its own order, without the sort control, and can be renamed.
+w.setProperty("playlist","Mix")
+w.updateResults(False)
+QTest.qWait(150)
+assert w.property("userList") and w.property("canArrange") and w.findChild(QObject,"grid").property("listMode")
+assert not w.findChild(QObject,"sort").property("visible") and w.property("result")["total"]==1
+panel=w.findChild(QObject,"listPanel")
+panel.ask("rename","Mix")
+QTest.qWait(250)
+name_field=w.findChild(QObject,"listName")
+assert name_field.property("activeFocus") and name_field.property("selectedText")=="Mix"
+name_field.setProperty("text","Mix Tunes")
+QTest.keyClick(w,Qt.Key_Return)
+QTest.qWait(250)
+assert not panel.property("opened") and w.property("playlist")=="Mix Tunes" and list(app.state["lists"])==["Mix Tunes"]
+assert w.property("result")["total"]==1
+assert not lib.renamePlaylist("Mix Tunes","Mix")
+w.setProperty("playlist","")
+w.updateResults(False)
+# The saved queue comes back paused at the saved place.
+w.closeAudio()
+assert lib.enqueueSection(False)==0
+lib.saveQueuePlace(0,1500)
+w.setProperty("queueRestored",False)
+w.restoreQueue()
+wait_until(lambda: audio.property("position")>=1400)
+assert w.property("song").toVariant()["fid"] and not audio.property("playing")
+w.closeAudio()
 eq=w.findChild(QObject,"eq")
 eq.open()
 grab("equalizer")
