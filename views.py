@@ -323,6 +323,12 @@ class Views:
         add("learning", "Keep learning", "Courses and lessons", "video", learning, "Videos", "Knowledge & Learning")
         add("movies", "Movies", "From your collection", "video",
             [i for i in self.ordered("Videos", 0) if i["label"] == "Movies"][:24], "Videos", "Movies")
+        reading = self.activity.reading()
+        progress.update(reading)
+        reading_rows = self.pick([f for f, _ in reading], 16, ("Documents",))
+        add("reading", "Continue reading", "Pick up at the page you left", "doc", reading_rows, "Documents")
+        shown = {i["fid"] for i in reading_rows}
         add("docs", "Jump back in", "Recent documents", "doc",
-            self.pick(recent, 16, ("Documents",)) or self.ordered("Documents", 0)[:16], "Documents")
+            [i for i in self.pick(recent, 32, ("Documents",)) if i["fid"] not in shown][:16]
+            or [i for i in self.ordered("Documents", 0) if i["fid"] not in shown][:16], "Documents")
         return out

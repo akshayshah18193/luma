@@ -603,7 +603,7 @@ def phase_3():
     db.close()
     for _ in range(2):
         a = Activity(old)
-        assert a.favorites() == ["abc"] and a.db.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert a.favorites() == ["abc"] and a.db.execute("PRAGMA user_version").fetchone()[0] >= 2
         a.save_queue(["x", "y"], ["y", "x"])
         a.close()
     backup = home / "activity.db.bak-1"
@@ -764,6 +764,50 @@ def phase_4():
     before.pop("notes.txt")                                  # the test edits this one itself
     after = {n: hashlib.sha256(p.read_bytes()).hexdigest() for n, p in files.items() if n in before}
     assert before == after, "documents are never changed"
+    check_reading_places()
+
+
+def check_reading_places():
+    """activity.db 2 -> 3 keeps a backup and the data; reading places are saved, listed and follow moves."""
+    import sqlite3
+    from activity import Activity, SCHEMA
+    home = use_profile("Phase4 reading") / "LumaLocal"
+    old = home / "activity.db"
+    with sqlite3.connect(old) as db:
+        db.executescript("""CREATE TABLE progress(fid TEXT PRIMARY KEY, position INTEGER NOT NULL,
+            duration INTEGER NOT NULL, updated INTEGER NOT NULL, finished INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+            CREATE TABLE plays(fid TEXT PRIMARY KEY, count INTEGER NOT NULL, last INTEGER NOT NULL) WITHOUT ROWID;
+            CREATE TABLE favorites(fid TEXT PRIMARY KEY, added INTEGER NOT NULL) WITHOUT ROWID;
+            CREATE TABLE queue(kind INTEGER NOT NULL, pos INTEGER NOT NULL, fid TEXT NOT NULL,
+                PRIMARY KEY(kind, pos)) WITHOUT ROWID;
+            CREATE TABLE queue_place(id INTEGER PRIMARY KEY CHECK(id = 0), current INTEGER NOT NULL,
+                position INTEGER NOT NULL);
+            INSERT INTO favorites VALUES ('abc', 1); INSERT INTO queue VALUES (0, 0, 'q');
+            PRAGMA user_version = 2;""")
+    db.close()
+    assert SCHEMA == 3
+    for _ in range(2):
+        a = Activity(old)
+        assert a.favorites() == ["abc"] and a.db.execute("PRAGMA user_version").fetchone()[0] == 3
+        a.close()
+    with sqlite3.connect(home / "activity.db.bak-2") as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert db.execute("SELECT fid FROM queue").fetchall() == [("q",)]
+    db.close()
+
+    a = Activity(old)
+    a.save_reading("first", 0, 10)              # opened and closed: not "reading"
+    a.save_reading("middle", 4, 10)
+    a.save_reading("last", 9, 10)               # finished: not "reading"
+    a.save_reading("bad", 12, 10)               # out of range: ignored
+    assert a.reading_at("middle") == 4 and a.reading_at("bad") == 0 and a.reading_at("none") == 0
+    assert a.reading() == [("middle", 0.5)]
+    a.save_reading("middle", 6, 10)
+    assert a.reading() == [("middle", 0.7)]
+    a.carry({"middle": "moved"})
+    assert a.reading_at("moved") == 6 and a.reading_at("middle") == 0
+    a.close()
+    print("Phase 4 reading places OK: upgrade backup, saved page, Continue reading list, moves kept")
 
 
 def check_text_index(folder, files):

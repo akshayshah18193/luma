@@ -648,6 +648,14 @@ class Library(QObject, Views, PlayQueue, Playlists):
         if fid in self.by_id:
             self.activity.save_position(fid, position, duration)
 
+    @Slot(str, int, int)
+    def saveReading(self, fid, page, pages):
+        self.activity.save_reading(fid, page, pages)
+
+    @Slot(str, result=int)
+    def readingAt(self, fid):
+        return self.activity.reading_at(fid)
+
     @Slot(str, result=int)
     def resumeAt(self, fid):
         return self.activity.resume_at(fid)

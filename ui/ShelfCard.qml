@@ -49,7 +49,7 @@ ItemDelegate {
             Label { width:parent.width; text:card.modelData.title; elide:Text.ElideRight; font.weight:600; textFormat:Text.PlainText }
             Caption {
                 width:parent.width
-                text:card.modelData.progress>0?Math.round(card.modelData.progress*100)+"% watched"
+                text:card.modelData.progress>0?Math.round(card.modelData.progress*100)+(card.modelData.section==="Documents"?"% read":"% watched")
                     :card.kind===2?(card.modelData.folder||"").split(/[\\/]/).pop()
                     :card.modelData.label+"   ·   "+Qt.formatDate(new Date(card.modelData.modified*1000),"dd MMM yyyy")
             }

@@ -12,7 +12,7 @@ Last updated: 2026-12-23. Phase 3 is built on branch `phase-3-durable`; phases 4
 | 2 | 0.7 | Live folders and a lighter app | Shipped |
 | 3 | 0.8 | Nothing gets lost: version control, file identity across renames, playlists and queue | Shipped: v0.8.0 on GitHub |
 | R | - | Git, GitHub and release pipeline: see RELEASE_PLAN.md | Pipeline live, v0.8.0 published; ruleset not applied yet |
-| 4 | 0.9 | Documents you can find: full-text search and better document viewers | In progress: steps 1 to 3 of 7 done |
+| 4 | 0.9 | Documents you can find: full-text search and better document viewers | In progress: steps 1 to 4 of 7 done |
 | 5 | 0.10 | Courses: lessons, progress, bookmarks and notes | Planned |
 | 6 | 0.11 | Polish: picture-in-picture, codec messages, more photo dates, artist pictures | Planned |
 | 7 | 0.12 | Storage insight: duplicates and space, report only | Planned |
@@ -92,13 +92,14 @@ Phases 1 and 2 are covered by `test_upgrade.py`, in the sections headed `# Phase
 | 1. `docread.py` readers | Done | All types in 4.2 plus `docfixtures.py`. test_upgrade phase 4 checks words, labels, order, notes, refusals, time limit, char cap, and that files are never held open or changed. |
 | 2. `textindex.py` and worker | Done | Wired into refresh, live changes and moves; progress line with Pause. Tests: read once, edit re-reads alone, moves kept, removals dropped, pause, deleted/damaged/newer text.db, budget. |
 | 3. Search | Done | Safe query building, content hits after name matches with where and snippet, incremental name search, `bench_text.py`. Budget decision below: content search runs on its own thread. UI test shows the snippet on a card. |
-| 4. PDF viewer | Next | |
-| 5. Office previews | | |
+| 4. PDF viewer | Done | `ui/PdfViewer.qml`: page field, prev/next, zoom (buttons, Ctrl+wheel, Ctrl+= / - / 0), fit width or page, outline panel, find with match count, highlight and F3 / Shift+F3. Remembers the page (activity schema 3, backup `activity.db.bak-2`) and reopens there; opened from a search hit it starts at the hit. Home has Continue reading with % read. Tests: 2 -> 3 upgrade, reading places, UI test drives all of it. |
+| 5. Office previews | Next | |
 | 6. Open with default app | Only if approved | |
 | 7. Docs, 0.9.0, Build | | |
 
 Found while building steps 1 and 2 (also in the decisions log):
-- Loading a PDF by path keeps the file locked until the document object is destroyed, even after `close()`. The reader loads PDFs from memory instead, so a user can always rename a file Luma is reading. The viewer (step 4) holds the file only while it is open.
+- Loading a PDF by path keeps the file locked until the document object is destroyed, even after `close()`. The reader loads PDFs from memory instead, so a user can always rename a file Luma is reading. The viewer (step 4) holds the file only while it is open: the PDF reader sits in a Loader that exists only while a PDF is shown, and the UI test renames the PDF right after closing it.
+- Qt's QML `PdfSearchModel` gives match outlines as `QPolygonF`, which JavaScript cannot read; the viewer draws them with Qt Shapes (`PathMultiline`). Outline entries with a `/Fit` destination print a harmless "bookmark with invalid location" warning; they still jump to the right page.
 - The offscreen Qt platform has no fonts, so `QPdfWriter` cannot make test PDFs with text. `docfixtures.pdf` writes PDFs by hand with the built-in Helvetica font (and an outline, for step 4).
 - A failed SQLite open leaves the handle open on Windows, which stopped a damaged text.db being set aside. Fixed.
 - **Budget decision (4.4), measured with `bench_text.py` on 5,000 generated documents plus 95,000 media records:** searching document text inline cost 232 ms at the median. Profiling showed 90% of that was a per-character accent fold in Python (replaced by a cached `str.translate` table: about 1 ms per 10,000 characters) and making snippets for all 200 hits (now only for shown rows). What remained was SQLite ranking common words, about 93 ms, which no query change removes. So content search runs on its own thread (`textindex.Searcher`, own read connection, only the latest request counts, snippets for the first 60 hits made there). Result: the window spends 0.1 ms at the median (p95 33 ms, the first keystroke's full name scan, same as 0.8); document matches arrive 46 ms later at the median (75 ms for a very common word, worst 590 ms). They are appended after the name matches rather than in a separate group: the snippet line marks them, and a group header in the grid was not worth the complexity.

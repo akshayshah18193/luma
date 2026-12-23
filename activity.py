@@ -7,7 +7,7 @@ a file for as long as it keeps its path. A damaged file is renamed, not deleted.
 import sqlite3
 import time
 
-SCHEMA = 2                 # 1: progress, plays, favorites. 2: saved play queue.
+SCHEMA = 3                 # 1: progress, plays, favorites. 2: saved play queue. 3: reading places.
 RESUME_MIN = 15_000        # ms. Shorter positions start from the beginning.
 FINISHED_TAIL = 0.94       # Fraction watched that counts as finished.
 
@@ -57,6 +57,10 @@ class Activity:
                     PRIMARY KEY(kind, pos)) WITHOUT ROWID;
                 CREATE TABLE IF NOT EXISTS queue_place(
                     id INTEGER PRIMARY KEY CHECK(id = 0), current INTEGER NOT NULL, position INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS reading(
+                    fid TEXT PRIMARY KEY, page INTEGER NOT NULL, pages INTEGER NOT NULL,
+                    updated INTEGER NOT NULL) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS reading_updated ON reading(updated);
                 PRAGMA user_version = {SCHEMA};
             """)
         return db
@@ -151,6 +155,25 @@ class Activity:
         current, position = place[0] if place else (0, 0)
         return lists[0], lists[1], current, position
 
+    # Reading places: the page a document was left at (0-based), out of pages.
+
+    def save_reading(self, fid, page, pages):
+        if pages > 0 and 0 <= page < pages:
+            self.write("INSERT INTO reading VALUES (?, ?, ?, ?) ON CONFLICT(fid) DO UPDATE SET "
+                       "page=excluded.page, pages=excluded.pages, updated=excluded.updated",
+                       (fid, int(page), int(pages), int(time.time())))
+
+    def reading_at(self, fid):
+        row = self.read("SELECT page FROM reading WHERE fid = ?", (fid,))
+        return row[0][0] if row else 0
+
+    def reading(self, limit=24):
+        """[(fid, fraction read)] for documents left part-way, most recent first. The first and last page
+        do not count: opening a document and closing it again is not reading it."""
+        return [(fid, (page + 1) / pages) for fid, page, pages in
+                self.read("SELECT fid, page, pages FROM reading WHERE page > 0 AND page < pages - 1 "
+                          "ORDER BY updated DESC LIMIT ?", (limit,))]
+
     def carry(self, moved):
         """Re-key rows of files that moved, {old fid: new fid}. Done in two steps so swapped names work."""
         if not self.db or not moved:
@@ -158,7 +181,7 @@ class Activity:
         pairs = [("~" + new, old) for old, new in moved.items()]
         try:
             with self.db:
-                for table in ("progress", "plays", "favorites", "queue"):
+                for table in ("progress", "plays", "favorites", "queue", "reading"):
                     self.db.executemany(f"UPDATE OR REPLACE {table} SET fid = ? WHERE fid = ?", pairs)
                     self.db.execute(f"UPDATE OR REPLACE {table} SET fid = substr(fid, 2) WHERE fid LIKE '~%'")
         except sqlite3.Error:
