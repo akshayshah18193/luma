@@ -48,8 +48,12 @@ needed.
 | **Videos:** thumbnails, resume where you stopped, next episode, subtitles and speed control | **Music:** songs, albums and artists from tags, embedded covers, playlists and a 5-band EQ |
 | ![Pictures timeline grouped by month](docs/images/pictures-timeline.png) | ![Photo viewer with filmstrip and details](docs/images/photo-viewer.png) |
 | **Pictures:** a timeline by the date each photo was taken, with a year scrubber | **Viewer:** zoom, slideshow, rotate the view, filmstrip and photo details |
-| ![Documents grouped by type](docs/images/documents.png) | ![A Word document previewed inside Luma](docs/images/document-preview.png) |
-| **Documents:** PDF, Word, Excel, PowerPoint and text, grouped by type | **Previews:** PDFs rendered locally; Office and text files shown as plain text |
+| ![Search finding words inside documents](docs/images/search-inside.png) | ![The PDF reader with find](docs/images/pdf-reader.png) |
+| **Search inside documents:** the matching line and its page, slide or sheet | **PDF reader:** page jump, zoom, outline, find, and it reopens where you stopped |
+| ![A spreadsheet shown as a grid with sheet tabs](docs/images/spreadsheet.png) | ![A presentation shown as slide cards with notes](docs/images/slides.png) |
+| **Spreadsheets:** a grid per sheet, with dates and numbers in place | **Presentations:** one card per slide, with speaker notes |
+| ![Documents grouped by type](docs/images/documents.png) | ![A Word document previewed with its headings](docs/images/document-preview.png) |
+| **Documents:** PDF, Word, Excel, PowerPoint, OpenDocument, EPUB and text | **Previews:** headings, paragraphs and tables, never running anything in the file |
 
 ### Home
 
@@ -87,9 +91,17 @@ needed.
 
 ### Documents
 
-- PDFs rendered locally with links switched off. Word, Excel and PowerPoint files show their text, without
-  macros, formulas or embedded content ever being run.
-- Filters for PDF, Word, Spreadsheets, Presentations and text.
+- **Search inside documents.** Luma reads the text of PDF, Word, Excel, PowerPoint, OpenDocument, RTF, EPUB
+  and text files (and the readable text of old .doc, .xls and .ppt files) in the background. Search then
+  finds words inside them, shows the matching line and says where it is: "p. 3", "Slide 2", "Sheet: Budget".
+  Accents don't matter, and words match as you type.
+- **PDF reader.** Page number box, zoom and fit, an outline panel, and find with highlights (`Ctrl+F`, `F3`).
+  A PDF reopens at the page where you stopped, and Home has a **Continue reading** row.
+- **Real previews.** Headings, paragraphs and tables for Word, OpenDocument, RTF and EPUB; a grid per sheet
+  for Excel, OpenDocument spreadsheets and CSV; one card per slide, with notes, for presentations.
+- **Open in app**, when you want the real thing: Luma asks first and refuses files with macros, scripts,
+  embedded objects or PDF JavaScript.
+- Nothing in a document is ever run. Damaged, encrypted, oversized or booby-trapped files are skipped.
 
 ### Folders that look after themselves
 
@@ -110,7 +122,7 @@ needed.
 2. Optional but recommended: check it against `SHA256SUMS.txt` from the same release.
 
    ```powershell
-   Get-FileHash .\Luma-0.8.0-Windows-x64.zip -Algorithm SHA256
+   Get-FileHash .\Luma-0.9.0-Windows-x64.zip -Algorithm SHA256
    ```
 
    or, in Git Bash, WSL, Linux or macOS: `sha256sum -c SHA256SUMS.txt`.
@@ -130,14 +142,17 @@ Luma keeps everything it knows in `%LOCALAPPDATA%\LumaLocal`. Your media folders
 |---|---|---|
 | `library.json` | Your folders, left-out folders, playlists and manual labels | Luma starts empty; your files are untouched |
 | `index.db` | The file index | Rebuilt by the next scan |
-| `activity.db` | Favorites, watch progress, play history and the saved queue | Those reset; your files are untouched |
+| `activity.db` | Favorites, watch progress, play history, the saved queue and PDF reading places | Those reset; your files are untouched |
+| `text.db` | The searchable text of your documents, at most 1 GB | Documents are read again in the background |
 | `meta.db`, `covers\` | Photo dates, song tags and album covers | Read again in the background |
 | `thumbs\` | Thumbnails, up to 256 MB (Clear thumbnails in Manage folders) | Made again when needed |
 | `ui.ini` | Window size, section, sort, volume and EQ | Defaults return |
 
 - Damaged databases are set aside as `*.damaged-<time>` and rebuilt rather than overwritten.
-- Before an upgrade changes `activity.db`, Luma saves a copy (`activity.db.bak-1` for 0.8).
-- Show in folder only selects a file in File Explorer; Luma never opens files with other programs.
+- Before an upgrade changes `activity.db`, Luma saves a copy (`activity.db.bak-1` for 0.8, `activity.db.bak-2`
+  for 0.9).
+- Show in folder only selects a file in File Explorer. Luma opens a file in another program only when you
+  choose Open in app on a document and confirm.
 - Cloud placeholders (for example OneDrive "online only" files) may make Windows download them when they
   are read. Use locally stored files for fully offline use.
 
@@ -158,12 +173,17 @@ Press `F1` or `?` in Luma for the full list.
 | `P`, `R`, `I` | Slideshow, rotate view, details (pictures) |
 | `S`, `R`, `Q` | Shuffle, repeat, Up next (music) |
 | `Alt+Up`, `Alt+Down`, `Delete` | Arrange a playlist |
+| `Ctrl+F`, `F3`, `Shift+F3` | Find in a PDF, next and previous match |
+| `Ctrl+wheel`, `Ctrl+=`, `Ctrl+-`, `Ctrl+0` | Zoom a PDF |
+| `PgUp`, `PgDn`, `Home`, `End` | Move through a PDF |
 
 ## Known limitations
 
-- Some video codecs, password-protected PDFs and old binary Office formats cannot be previewed. Use
-  Copy path to open them in a program you trust.
-- Office previews are plain text: no formatting, macros or formula evaluation.
+- Some video codecs and password-protected PDFs cannot be previewed. Old .doc, .xls and .ppt files show
+  rough text only.
+- Office previews show structure, not formatting: no fonts, images, charts or formula evaluation
+  (spreadsheets show their saved values). Sheets show their first 200 rows and 50 columns.
+- Scanned PDFs and photos of text have no text to search yet.
 - Photo dates are read from JPEG and TIFF EXIF. HEIC, PNG and RAW files use dates from names or the file.
 - ASS/SSA subtitle styling is not supported. Artist pages show initials, not photos.
 - A paused scan does not survive closing Luma; the next launch scans again.
@@ -172,11 +192,10 @@ Press `F1` or `?` in Luma for the full list.
 ## Roadmap
 
 The full plan, with goals, tests and decisions for each phase, is in [PLAN.md](PLAN.md). Past releases are
-in [CHANGELOG.md](CHANGELOG.md).
+in [CHANGELOG.md](CHANGELOG.md); 0.9 brought search inside documents, the PDF reader and real previews.
 
 | Release | Theme | What it brings |
 |---|---|---|
-| 0.9 | **Documents you can find** (in progress) | Search the words inside PDF, Word, Excel, PowerPoint, OpenDocument, RTF, EPUB and text files, with the matching line and page shown on the card. A PDF viewer with page jump, zoom, outline and find that reopens where you stopped. Spreadsheet grids and slide cards instead of plain text. A Continue reading row. |
 | 0.10 | **Courses** | Lesson folders become courses with progress, a Next lesson button across modules, bookmarks and timestamped notes you can search and export to Markdown. Label a whole folder at once. |
 | 0.11 | **Polish** | Picture-in-picture video, clear messages for files that will not play, photo dates for HEIC, PNG and WebP, artist pictures, ASS/SSA subtitle text, scans that resume after closing, and a music sleep timer. |
 | 0.12 | **Storage insight** | Duplicate files, where your space goes, and folder health. Report only: nothing is ever deleted. |
@@ -212,6 +231,7 @@ All tests use temporary profiles and generated files; they never read your own L
 
 Install `ffmpeg` on PATH to include the video checks. `scripts\screenshots.py --root "D:\Luma demo"`
 regenerates the images in `docs/images`.
+`bench_text.py` measures document reading and search on 5,000 generated documents.
 
 ### Project layout
 
@@ -221,9 +241,11 @@ regenerates the images in `docs/images`.
 | `library.py` | The object the window talks to: scanning, live folders, moves, thumbnails, user changes |
 | `views.py`, `playqueue.py`, `playlists.py` | Sorting, search and Home rows; the play queue; playlists |
 | `app.py`, `store.py`, `watch.py`, `moves.py` | Scanner, file index, Windows change notices, move detection |
-| `activity.py`, `meta.py`, `thumbs.py` | Favorites and progress; tags and photo dates; thumbnails |
+| `activity.py`, `meta.py`, `thumbs.py` | Favorites, progress and reading places; tags and photo dates; thumbnails |
+| `docread.py`, `textindex.py`, `opener.py` | Document text and previews; the text index and its reader; Open in app checks |
 | `classify.py`, `subtitles.py`, `sound.py`, `equalizer.c` | Categories, subtitle files, the equalizer |
-| `Main.qml`, `ui/`, `City.qml`, `Orbit.qml` | The Qt Quick interface |
+| `Main.qml`, `ui/`, `City.qml`, `Orbit.qml` | The Qt Quick interface (`ui/PdfViewer.qml`, `ui/DocPreview.qml` for documents) |
+| `docfixtures.py`, `bench_text.py` | Generated test documents; the document search benchmark |
 | `scripts/` | Lint, packaging, release notes, version and size checks, screenshots |
 | `.github/workflows/` | Checks on every pull request and the release pipeline |
 

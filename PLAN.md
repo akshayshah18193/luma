@@ -12,7 +12,7 @@ Last updated: 2026-12-23. Phase 3 is built on branch `phase-3-durable`; phases 4
 | 2 | 0.7 | Live folders and a lighter app | Shipped |
 | 3 | 0.8 | Nothing gets lost: version control, file identity across renames, playlists and queue | Shipped: v0.8.0 on GitHub |
 | R | - | Git, GitHub and release pipeline: see RELEASE_PLAN.md | Pipeline live, v0.8.0 published; ruleset not applied yet |
-| 4 | 0.9 | Documents you can find: full-text search and better document viewers | In progress: steps 1 to 6 of 7 done |
+| 4 | 0.9 | Documents you can find: full-text search and better document viewers | Done: ships as v0.9.0 when `phase-4-documents` is merged |
 | 5 | 0.10 | Courses: lessons, progress, bookmarks and notes | Planned |
 | 6 | 0.11 | Polish: picture-in-picture, codec messages, more photo dates, artist pictures | Planned |
 | 7 | 0.12 | Storage insight: duplicates and space, report only | Planned |
@@ -95,7 +95,7 @@ Phases 1 and 2 are covered by `test_upgrade.py`, in the sections headed `# Phase
 | 4. PDF viewer | Done | `ui/PdfViewer.qml`: page field, prev/next, zoom (buttons, Ctrl+wheel, Ctrl+= / - / 0), fit width or page, outline panel, find with match count, highlight and F3 / Shift+F3. Remembers the page (activity schema 3, backup `activity.db.bak-2`) and reopens there; opened from a search hit it starts at the hit. Home has Continue reading with % read. Tests: 2 -> 3 upgrade, reading places, UI test drives all of it. |
 | 5. Office previews | Done | `docread.preview` returns flow blocks (headings from styles.xml names or English ids, paragraphs, tables) for Word, ODT, RTF and EPUB; a grid per sheet with cell places, numbers and dates for xlsx, ods and csv (200 rows x 50 columns); slide cards with titles and notes for pptx and odp; rough text with a label for doc, xls and ppt. Prepared on its own thread ("Opening..."), last 6 cached. `ui/DocPreview.qml` exists only while a document is open. A search hit opens its sheet or slide. Tests: preview checks in phase 4, UI test drives grid, tabs, slides, headings and a hit on the second sheet. |
 | 6. Open with default app | Done | Approved by the user ("start implementing pending steps"). `opener.py`: document types only; refuses Office macros (vbaProject.bin, OLE VBA storage), OpenDocument Basic and scripts, RTF embedded objects, PDF JavaScript and launch actions. "Open in app" in the document viewer asks first, naming the type; the check runs again just before `QDesktopServices.openUrl` on a `checked_path`. Tests: allowed and refused fixtures; UI test confirms and records the launch. |
-| 7. Docs, 0.9.0, Build | | |
+| 7. Docs, 0.9.0, Build | Done | VERSION 0.9.0, CHANGELOG, README.txt and README.md (features, 4 new screenshots, data table, shortcuts, limitations, roadmap). Build.bat: packaged selftest passed; release\Luma 134 MB, 597 files (0.8: 134 MB, 594). |
 
 Found while building steps 1 and 2 (also in the decisions log):
 - Loading a PDF by path keeps the file locked until the document object is destroyed, even after `close()`. The reader loads PDFs from memory instead, so a user can always rename a file Luma is reading. The viewer (step 4) holds the file only while it is open: the PDF reader sits in a Loader that exists only while a PDF is shown, and the UI test renames the PDF right after closing it.
@@ -344,6 +344,14 @@ Safety, shared by all extractors:
 ## Backlog (unscheduled, keep modular and offline)
 
 OCR for screenshots and scanned PDFs, local semantic search, face grouping with explicit consent, similar-photo detection, movie metadata from local NFO files, backup and restore of library.json and activity.db, multiple profiles, a guided physical-organization tool (only with the full Agents.md safeguards).
+
+## Phase 4 outcome (2026-12-23)
+
+- Done: `docread.py` readers and previews for every document type; `textindex.py` with text.db, the background reader and the search thread; search inside documents with snippets and page, slide or sheet labels; `ui/PdfViewer.qml` (page jump, zoom, outline, find, remembered page) and Continue reading (activity schema 3, backup `activity.db.bak-2`); `ui/DocPreview.qml` (flow, sheet grid, slide cards); Open in app with `opener.py` checks.
+- Tests: `test_upgrade.py` phase 4 (readers, previews, opener, index, search, reading places, upgrade backup), `inspect_ui.py` (PDF reader, previews, Open in app, search hits), `check.py` and the source selftest pass. CI: step 6 green; step 5's UI test once timed out waiting 4 s for document reading on a slow runner, so those waits now allow 30 s.
+- Speed: name search answers in 0.1 ms on the window side; document matches arrive in 46 ms median on 5,000 documents (budget decision in 4.4: content search runs on its own thread). Reading runs at about 48 documents a second; text.db takes about 0.8 bytes per character.
+- Changed from the plan: matches inside documents go under the name matches instead of their own group; the PDF reader exists only while a PDF is open (Qt keeps a loaded PDF locked); Open in app also refuses RTF embedded objects, PDF JavaScript and launch actions, and old Office files with macro storage, beyond the type list in 4.5.
+- Not done, moved on: OCR for scanned PDFs (ideas list); the 12 ms per missing file seen in the tag reader during the benchmark (phase 6 polish).
 
 ## Phase 3 outcome (2026-12-23)
 

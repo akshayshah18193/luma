@@ -1,3 +1,15 @@
+# 0.9.0 Documents you can find
+
+- Search finds the words inside documents: PDF, Word, Excel, PowerPoint, OpenDocument, RTF, EPUB and text files, plus the readable text of old .doc, .xls and .ppt files. Name matches appear at once; matches inside documents follow a moment later, below them, each showing the matching line and where it is ("p. 3", "Slide 2", "Sheet: Budget"). Accents do not matter, and the last word is matched as you type.
+- Document text is read in the background into text.db, one file at a time, and pauses during scans, tag reading, video playback and when you press Pause on the progress line. Each file is read once; an edited file is read again alone, and a moved or renamed file keeps its text. text.db holds at most 1 GB by default and can be deleted at any time: it is read again.
+- Readers never run anything in a file and refuse files that try to trick them: XML with DOCTYPE or entity declarations, archives that unpack beyond 20 MB, encrypted or damaged files, and anything that takes longer than 20 seconds. Files over 50 MB are skipped. A refused file is not tried again until it changes.
+- PDF reader: page number box, previous and next page, zoom (buttons, Ctrl+wheel, Ctrl+= / Ctrl+- / Ctrl+0), Fit width and Fit page, an outline panel, and Find (Ctrl+F) with a match count, highlights and F3 / Shift+F3. A PDF reopens at the page where you left it, and opening one from a search result goes to the matching page. Links stay inactive.
+- Continue reading on Home lists PDFs you have read part of, with how far you got.
+- Word, OpenDocument text, RTF and EPUB previews show headings, paragraphs and tables. Excel, OpenDocument spreadsheets and CSV show a grid per sheet with column letters, row numbers and dates (the first 200 rows and 50 columns). PowerPoint and OpenDocument presentations show one card per slide with its notes. A search hit opens on its sheet or slide. Previews are prepared in the background, so the window never waits.
+- Open in app hands a document to the app Windows uses for its type, after asking. Luma refuses files that visibly carry code: Office macros, OpenDocument scripts, embedded objects in RTF, and JavaScript or launch actions in PDFs. Only document types are offered.
+- A PDF is held open only while it is shown, so it can be renamed or deleted as soon as the viewer closes.
+- activity.db moves to schema 3 for reading places. The old file is copied to activity.db.bak-2 first.
+
 # 0.8.0 Nothing gets lost
 
 - Moving or renaming files, or whole folders, keeps their favorites, watch progress, play history, labels, playlist places, song tags and thumbnails. Live folders use the renames Windows reports, which also tells identical files apart. Rescans match a removed and an added file only when size, modified date, extension and name or folder leave exactly one candidate.

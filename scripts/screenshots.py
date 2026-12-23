@@ -220,14 +220,74 @@ def documents():
     writer = QPdfWriter(str(folder / "Field guide to clouds.pdf"))
     writer.setPageSize(QPageSize(QPageSize.A5))
     p = QPainter(writer)
-    p.setFont(QFont("Segoe UI", 20))
-    p.drawText(300, 900, "A field guide to clouds")
-    p.setFont(QFont("Segoe UI", 11))
-    for i, line in enumerate(["Cumulus: heaped, cotton-like, fair weather.", "Stratus: flat grey sheets, drizzle.",
-                              "Cirrus: high wisps of ice crystals.", "Cumulonimbus: towers that bring storms."]):
-        p.drawText(300, 1500 + i * 320, line)
+    chapters = [("A field guide to clouds", ["Clouds are named by their shape and height.",
+                                             "This guide covers the four you will see most often."]),
+                ("Cumulus", ["Heaped, cotton-like clouds with flat bases.", "They mean fair weather,",
+                             "unless they keep growing through the afternoon."]),
+                ("Stratus", ["Flat grey sheets that cover the whole sky.", "Expect drizzle or light snow."]),
+                ("Cirrus", ["High wisps of ice crystals.", "A change in the weather often follows within a day."]),
+                ("Cumulonimbus", ["Towers that reach the top of the weather.", "They bring storms, hail and lightning."])]
+    for n, (title, lines) in enumerate(chapters):
+        if n:
+            writer.newPage()
+        p.setFont(QFont("Segoe UI", 20))
+        p.drawText(300, 900, title)
+        p.setFont(QFont("Segoe UI", 11))
+        for i, line in enumerate(lines):
+            p.drawText(300, 1500 + i * 320, line)
     p.end()
     del writer
+    budget_xlsx(folder / "Household budget.xlsx")
+    talk_pptx(folder / "Garden club talk.pptx")
+
+
+def budget_xlsx(path):
+    import docfixtures as fx
+    months = [("January", 900, 310, 120, 400), ("February", 900, 295, 80, 450), ("March", 900, 330, 260, 300),
+              ("April", 900, 305, 140, 420), ("May", 900, 320, 410, 250), ("June", 900, 298, 95, 470)]
+    def row(n, values):
+        cells = ""
+        for col, v in zip("ABCDE", values):
+            cells += (f'<c r="{col}{n}" t="inlineStr"><is><t>{v}</t></is></c>' if isinstance(v, str)
+                      else f'<c r="{col}{n}"><v>{v}</v></c>')
+        return f'<row r="{n}">{cells}</row>'
+    rows = row(1, ("Month", "Rent", "Food", "Travel", "Savings"))
+    rows += "".join(row(i + 2, m) for i, m in enumerate(months))
+    rows += row(9, ("Total", 5400, sum(m[2] for m in months), sum(m[3] for m in months), sum(m[4] for m in months)))
+    goals = row(1, ("Goal", "Target", "Saved")) + row(2, ("New bicycle", 800, 520)) + row(3, ("Winter trip", 1500, 940))
+    fx.zipped(path, {"[Content_Types].xml": "<Types/>",
+                     "xl/workbook.xml": f'<workbook {fx.SHEET} {fx.REL}><sheets><sheet name="2026" sheetId="1" r:id="rId1"/>'
+                                        f'<sheet name="Goals" sheetId="2" r:id="rId2"/></sheets></workbook>',
+                     "xl/_rels/workbook.xml.rels": fx.rels(("rId1", "worksheet", "worksheets/sheet1.xml"),
+                                                           ("rId2", "worksheet", "worksheets/sheet2.xml")),
+                     "xl/worksheets/sheet1.xml": f"<worksheet {fx.SHEET}><sheetData>{rows}</sheetData></worksheet>",
+                     "xl/worksheets/sheet2.xml": f"<worksheet {fx.SHEET}><sheetData>{goals}</sheetData></worksheet>"})
+
+
+def talk_pptx(path):
+    import docfixtures as fx
+    slides = [("Growing herbs on a balcony", ["Garden club, spring meeting"], ""),
+              ("What grows well", ["Basil, thyme and mint", "Chives and parsley", "Small tomatoes in deep pots"],
+               "Bring the thyme cutting to pass around."),
+              ("Watering", ["Water early in the morning", "Check the soil with a finger first"], ""),
+              ("Questions", [], "")]
+    def shape(kind, lines):
+        paras = "".join(f"<a:p><a:r><a:t>{t}</a:t></a:r></a:p>" for t in lines)
+        return f'<p:sp><p:nvSpPr><p:nvPr><p:ph type="{kind}"/></p:nvPr></p:nvSpPr><p:txBody>{paras}</p:txBody></p:sp>'
+    def slide(*shapes):
+        return f'<p:sld {fx.PRES} {fx.DRAW}><p:cSld><p:spTree>{"".join(shapes)}</p:spTree></p:cSld></p:sld>'
+    members = {"[Content_Types].xml": "<Types/>",
+               "ppt/presentation.xml": f'<p:presentation {fx.PRES} {fx.REL}><p:sldIdLst>'
+                                       + "".join(f'<p:sldId id="{256 + i}" r:id="rId{i}"/>' for i in range(1, len(slides) + 1))
+                                       + "</p:sldIdLst></p:presentation>",
+               "ppt/_rels/presentation.xml.rels": fx.rels(*((f"rId{i}", "slide", f"slides/slide{i}.xml")
+                                                           for i in range(1, len(slides) + 1)))}
+    for i, (title, body, notes) in enumerate(slides, 1):
+        members[f"ppt/slides/slide{i}.xml"] = slide(shape("title", [title]), shape("body", body))
+        if notes:
+            members[f"ppt/slides/_rels/slide{i}.xml.rels"] = fx.rels(("rId9", "notesSlide", f"../notesSlides/notesSlide{i}.xml"))
+            members[f"ppt/notesSlides/notesSlide{i}.xml"] = slide(shape("body", [notes]))
+    fx.zipped(path, members)
 
 
 # ---- spread modified dates so Home and sorting look lived-in -----------------------------------------------
@@ -333,8 +393,33 @@ def render():
     idx = next(i for i, v in enumerate(docs) if v["name"] == "Garden plan.docx")
     w.openAt(idx)
     shot("document-preview")
-    w.findChild(QObject, "viewer").close()
+    viewer = w.findChild(QObject, "viewer")
+    viewer.close()
     QTest.qWait(400)
+    for name, shot_name in (("Household budget.xlsx", "spreadsheet"), ("Garden club talk.pptx", "slides")):
+        w.openAt(next(i for i, v in enumerate(lib.results) if v["name"] == name))
+        shot(shot_name, 1.5)
+        viewer.close()
+        QTest.qWait(400)
+    w.openAt(next(i for i, v in enumerate(lib.results) if v["name"] == "Field guide to clouds.pdf"))
+    wait(lambda: w.findChild(QObject, "pdfView") is not None)
+    QTest.qWait(800)
+    reader = w.findChild(QObject, "pdfView")
+    reader.findChild(QObject, "findField").setProperty("text", "weather")
+    QTest.qWait(600)
+    shot("pdf-reader", 1.5)
+    viewer.close()
+    QTest.qWait(400)
+    # Search inside documents: wait for their text to be read, then search a word only the contents hold.
+    lib.queue_documents()
+    wait(lambda: not lib.text_reader.busy and lib.texts.known, 60)
+    w.go(0)
+    w.findChild(QObject, "searchField").setProperty("text", "basil")
+    w.updateResults(False)
+    wait(lambda: any(r.get("snippet") for r in lib.results), 20)
+    shot("search-inside", 1.5)
+    w.findChild(QObject, "searchField").setProperty("text", "")
+    w.updateResults(False)
     w.resize(760, 720)
     QTest.qWait(1500)
     w.go(1)

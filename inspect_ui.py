@@ -104,8 +104,8 @@ def grab(name):
         assert image.pixelColor(500,400).lightness()>230
     if "--screenshots" in sys.argv:
         assert image.save(name+".png")
-def wait_until(ready):
-    for _ in range(100):
+def wait_until(ready, seconds=4):
+    for _ in range(int(seconds*25)):
         if ready():
             return
         QTest.qWait(40)
@@ -309,7 +309,7 @@ viewer.close()
 QTest.qWait(300)
 # Opened from a search hit inside the PDF: lands on the hit's page with find filled in.
 lib.queue_documents()
-wait_until(lambda: not lib.text_reader.busy)
+wait_until(lambda: not lib.text_reader.busy, 30)   # CI runners read slowly
 w.go(0)
 w.findChild(QObject,"searchField").setProperty("text","zebra")
 w.updateResults(False)
@@ -335,7 +335,7 @@ wait_scan()
 w.reload()
 # Search inside documents: a card found by its contents shows the words around the match.
 lib.queue_documents()
-wait_until(lambda: not lib.text_reader.busy)
+wait_until(lambda: not lib.text_reader.busy, 30)   # CI runners read slowly
 w.go(0)
 field=w.findChild(QObject,"searchField")
 field.setProperty("text","content")
@@ -404,7 +404,7 @@ viewer.close()
 QTest.qWait(300)
 # Opened from a search hit on the second sheet, the preview shows that sheet.
 lib.queue_documents()
-wait_until(lambda: not lib.text_reader.busy)
+wait_until(lambda: not lib.text_reader.busy, 30)   # CI runners read slowly
 w.go(0)
 field.setProperty("text","zucchini")
 w.updateResults(False)

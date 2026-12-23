@@ -86,12 +86,16 @@ Item {
             model:doc.kind === "flow" ? doc.preview.blocks : []
             ScrollBar.vertical:ScrollBar {}
             readonly property real column:Math.min(width - 24, 860)
-            leftMargin:(width - column) / 2                      // a delegate's x is set by the list itself
-            delegate:Loader {
+            // A delegate's x is set by the list itself, so each one is full width and centers its content.
+            delegate:Item {
                 required property var modelData
-                property var block:modelData
-                width:flow.column
-                sourceComponent:modelData.t === "h" ? heading : modelData.t === "table" ? table : paragraph
+                width:flow.width; height:block.height
+                Loader {
+                    id:block
+                    property var block:parent.modelData
+                    x:(flow.width - flow.column) / 2; width:flow.column
+                    sourceComponent:parent.modelData.t === "h" ? heading : parent.modelData.t === "table" ? table : paragraph
+                }
             }
         }
         Component {
@@ -213,31 +217,35 @@ Item {
             model:doc.kind === "slides" ? doc.preview.slides : []
             ScrollBar.vertical:ScrollBar {}
             readonly property real column:Math.min(width - 24, 860)
-            leftMargin:(width - column) / 2
-            delegate:Rectangle {
-                objectName:"slideCard"
+            delegate:Item {
                 required property var modelData
                 required property int index
-                width:slides.column
-                height:slideText.implicitHeight + 32; radius:12
-                color:"#1a212d"; border.color:"#3a4556"
-                ColumnLayout {
-                    id:slideText; anchors { left:parent.left; right:parent.right; top:parent.top; margins:16 }
-                    spacing:6
-                    Caption { text:"SLIDE " + (parent.parent.index + 1); color:mint; font.weight:700; font.letterSpacing:1.2; font.pixelSize:12 }
-                    Label {
-                        Layout.fillWidth:true; visible:text !== ""; text:parent.parent.modelData.title
-                        textFormat:Text.PlainText; wrapMode:Text.Wrap; color:"white"; font.pixelSize:20; font.weight:Font.DemiBold
-                    }
-                    Label {
-                        Layout.fillWidth:true; visible:text !== ""; text:parent.parent.modelData.body.join("\n")
-                        textFormat:Text.PlainText; wrapMode:Text.Wrap; color:"#dfe4ec"; font.pixelSize:15
-                    }
-                    Label {
-                        objectName:"slideNotes"
-                        Layout.fillWidth:true; visible:parent.parent.modelData.notes !== ""; topPadding:4
-                        text:"Notes: " + parent.parent.modelData.notes
-                        textFormat:Text.PlainText; wrapMode:Text.Wrap; color:win.muted; font.pixelSize:13; font.italic:true
+                width:slides.width; height:card.height
+                Rectangle {
+                    id:card; objectName:"slideCard"
+                    readonly property var modelData:parent.modelData
+                    readonly property int index:parent.index
+                    x:(slides.width - slides.column) / 2; width:slides.column
+                    height:slideText.implicitHeight + 32; radius:12
+                    color:"#1a212d"; border.color:"#3a4556"
+                    ColumnLayout {
+                        id:slideText; anchors { left:parent.left; right:parent.right; top:parent.top; margins:16 }
+                        spacing:6
+                        Caption { text:"SLIDE " + (parent.parent.index + 1); color:mint; font.weight:700; font.letterSpacing:1.2; font.pixelSize:12 }
+                        Label {
+                            Layout.fillWidth:true; visible:text !== ""; text:parent.parent.modelData.title
+                            textFormat:Text.PlainText; wrapMode:Text.Wrap; color:"white"; font.pixelSize:20; font.weight:Font.DemiBold
+                        }
+                        Label {
+                            Layout.fillWidth:true; visible:text !== ""; text:parent.parent.modelData.body.join("\n")
+                            textFormat:Text.PlainText; wrapMode:Text.Wrap; color:"#dfe4ec"; font.pixelSize:15
+                        }
+                        Label {
+                            objectName:"slideNotes"
+                            Layout.fillWidth:true; visible:parent.parent.modelData.notes !== ""; topPadding:4
+                            text:"Notes: " + parent.parent.modelData.notes
+                            textFormat:Text.PlainText; wrapMode:Text.Wrap; color:win.muted; font.pixelSize:13; font.italic:true
+                        }
                     }
                 }
             }
