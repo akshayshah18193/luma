@@ -435,6 +435,7 @@ class Library(QObject, Views, PlayQueue, Playlists):
                 self.items = []
                 self.by_id = {}
                 self.art = {}
+                self.artist_pics = {}
                 self.pools = {s: [] for s in SECTIONS}
                 self.per_root = dict.fromkeys(prefixes, 0)
                 self.find = {}
@@ -486,6 +487,8 @@ class Library(QObject, Views, PlayQueue, Playlists):
             return None
         if item["title"].lower() in {"cover.jpg","cover.png","folder.jpg","front.jpg","cover.jpeg","folder.png"}:
             self.art[item["folder"]] = fid
+        elif item["title"].lower() in {"artist.jpg", "artist.jpeg", "artist.png"}:
+            self.artist_pics[item["folder"]] = fid
         if item["section"] in ("Pictures", "Music") or (item["section"] == "Videos" and item["ext"] in metadata.VIDEO_EXT):
             known = self.known.get(fid)
             fresh = known and known["size"] == item["size"] and known["modified"] == item["modified"] and not (
@@ -510,6 +513,8 @@ class Library(QObject, Views, PlayQueue, Playlists):
             self.find.pop(fid, None)
             if item and self.art.get(item["folder"]) == fid:
                 del self.art[item["folder"]]
+            if item and self.artist_pics.get(item["folder"]) == fid:
+                del self.artist_pics[item["folder"]]
         jobs = []
         fresh = [item for item in (self.admit(fid, after[fid], jobs) for fid in upserts) if item]
         keep = lambda pool: [i for i in pool if i["fid"] not in gone]

@@ -644,10 +644,10 @@ ApplicationWindow {
                     Layout.preferredWidth:musicHead.height-32; Layout.preferredHeight:Layout.preferredWidth
                     Loader {
                         anchors.fill:parent
-                        active:detailInfo.kind==="album"
-                        sourceComponent:Component { Sleeve { track:({fid:detailInfo.fid||"", folder:detailInfo.folder||"", art:detailInfo.art||""}) } }
+                        active:detailInfo.kind==="album" || !!detailInfo.art
+                        sourceComponent:Component { Sleeve { track:({fid:detailInfo.fid||"", folder:detailInfo.kind==="album"?(detailInfo.folder||""):"", art:detailInfo.art||""}) } }
                     }
-                    Initials { anchors.fill:parent; visible:detailInfo.kind==="artist"; name:detailInfo.name||"" }
+                    Initials { anchors.fill:parent; visible:detailInfo.kind==="artist" && !detailInfo.art; name:detailInfo.name||"" }
                 }
                 ColumnLayout {
                     Layout.fillWidth:true; spacing:4
@@ -1068,10 +1068,10 @@ ApplicationWindow {
                         scale:groupCard.hovered && motion?1.03:1
                         Behavior on scale { NumberAnimation { duration:180; easing.type:Easing.OutCubic } }
                         Loader {
-                            anchors.fill:parent; active:groupCard.album
-                            sourceComponent:Component { Sleeve { track:({fid:groupCard.modelData.fid, folder:groupCard.modelData.folder, art:groupCard.modelData.art}) } }
+                            anchors.fill:parent; active:groupCard.album || !!groupCard.modelData.art
+                            sourceComponent:Component { Sleeve { track:({fid:groupCard.modelData.fid, folder:groupCard.album?groupCard.modelData.folder:"", art:groupCard.modelData.art}) } }
                         }
-                        Initials { anchors.fill:parent; visible:!groupCard.album; name:groupCard.modelData.name||"" }
+                        Initials { anchors.fill:parent; visible:!groupCard.album && !groupCard.modelData.art; name:groupCard.modelData.name||"" }
                         Rectangle {
                             visible:groupCard.hovered
                             anchors { right:parent.right; bottom:parent.bottom; margins:10 }

@@ -1505,6 +1505,38 @@ def phase_6():
     """Polish: photo dates for PNG, WebP and HEIF; ..."""
     check_photo_dates()
     check_ass_subtitles()
+    check_artist_pictures()
+
+
+def check_artist_pictures():
+    """artist.jpg above the albums, folder.jpg in a folder named after the artist, the first album cover, then nothing."""
+    from library import Library
+    music = use_profile("Phase6 artists") / "Music"
+    layout = {"Night Owls/Album A": "Night Owls", "Night Owls/Album B": "Night Owls",
+              "The Testers/First": "The Testers", "Mixes/Party": "Mix Artist", "Mixes/Chill": "Plain Artist",
+              "Solo/Only": "Solo Singer"}
+    for n, (folder, artist) in enumerate(layout.items()):
+        (music / folder).mkdir(parents=True)
+        cover = png("#c04040") if artist == "Mix Artist" else None
+        (music / folder / "song.mp3").write_bytes(id3(f"Song {n}", artist, folder.split("/")[1], 1, cover))
+    (music / "Night Owls" / "artist.jpg").write_bytes(png("#101010"))
+    (music / "The Testers" / "folder.jpg").write_bytes(png("#202020"))
+    (music / "Mixes" / "folder.jpg").write_bytes(png("#303030"))        # not named after anyone: not an artist picture
+    (music / "Solo" / "Only" / "artist.png").write_bytes(png("#404040"))
+    app.state["roots"] = [str(music)]
+    app.scan(app.state["roots"])
+    lib = Library()
+    lib.refresh()
+    wait(lambda: not lib.reader.busy and not lib.pending, "metadata reader", 30)
+    lib.refresh()
+    art = {p["name"]: p["art"] for p in lib.artists("")}
+    assert art["Night Owls"].endswith("/Night Owls/artist.jpg"), art
+    assert art["The Testers"].endswith("/The Testers/folder.jpg"), art
+    assert art["Solo Singer"].endswith("/Only/artist.png"), art
+    assert art["Mix Artist"] and "folder.jpg" not in art["Mix Artist"], art            # its album's own cover
+    assert art["Plain Artist"] == "", art                                              # initials
+    lib.shutdown()
+    print("Phase 6 artist pictures OK: artist.jpg, a folder named after the artist, the album cover, then initials")
 
 
 def check_ass_subtitles():
