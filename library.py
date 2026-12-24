@@ -63,6 +63,7 @@ class Library(QObject, Views, PlayQueue, Playlists):
         self.thumbs.ready.connect(self.thumbReady)
         self.activity = Activity(app.home / "activity.db")
         self.favs = set(self.activity.favorites())
+        self.unplayable = set()          # files that failed to play this session; their cards say so
         self.meta = metadata.Meta(app.home / "meta.db")
         self.known = self.meta.load()
         self.covers_dir = app.home / "covers"
@@ -270,6 +271,34 @@ class Library(QObject, Views, PlayQueue, Playlists):
             fids = next(([i["fid"] for i in s["lessons"]] for s in course["sections"] if s["name"] == section),
                         [section] if any(i["fid"] == section for i in course["lessons"]) else [])
         self.activity.set_finished(fids, done)
+
+    # ------------------------------------------------------------ files that will not play
+
+    @Slot(str, int, str, result='QVariantMap')
+    def playbackProblem(self, fid, code, message):
+        """A plain explanation of a media error (QMediaPlayer.Error code and its message). The file's card is
+        marked for the rest of the session."""
+        item = self.by_id.get(fid)
+        if not item or not code:
+            return {}
+        self.unplayable.add(fid)
+        kind = item["ext"].upper() or "media"
+        try:
+            present = app.checked_path(fid).is_file()
+        except (KeyError, OSError, ValueError, RuntimeError):
+            present = False
+        if not present:
+            reason = "The file is missing or has moved. Press F5 to rescan."
+        elif code == 4:
+            reason = "Windows did not allow Luma to read this file."
+        elif code == 2:
+            reason = f"This {kind} file uses a format or codec that Luma cannot play."
+        elif code == 1:
+            reason = ("Luma could not read this file. It may be damaged, incomplete, still downloading or in use "
+                      "by another program.")
+        else:
+            reason = "This file could not be played."
+        return dict(title="This file will not play", reason=reason, detail=" ".join(message.split())[:240], kind=kind)
 
     # ------------------------------------------------------------ folder label rules
 

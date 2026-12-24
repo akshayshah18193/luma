@@ -1506,6 +1506,34 @@ def phase_6():
     check_photo_dates()
     check_ass_subtitles()
     check_artist_pictures()
+    check_unplayable()
+
+
+def check_unplayable():
+    """Media errors get a plain reason by kind; the card is marked for the session; a missing file says so."""
+    from library import Library
+    folder = use_profile("Phase6 unplayable") / "Videos"
+    folder.mkdir()
+    (folder / "broken.mkv").write_bytes(b"not a video")
+    (folder / "fine.mp4").write_bytes(b"also not a video")
+    app.state["roots"] = [str(folder)]
+    app.scan(app.state["roots"])
+    lib = Library()
+    lib.refresh()
+    fids = {i["name"]: i["fid"] for i in lib.pools["Videos"]}
+    rows = lambda: {r["name"]: r["bad"] for r in lib.query("Videos", "", "", "", "", 0, 60)["rows"]}
+    assert rows() == {"broken.mkv": False, "fine.mp4": False}
+    assert lib.playbackProblem(fids["broken.mkv"], 0, "") == {} and lib.playbackProblem("nope", 2, "x") == {}
+    p = lib.playbackProblem(fids["broken.mkv"], 2, "  Could not open media.\n FFmpeg error  ")
+    assert p["reason"] == "This MKV file uses a format or codec that Luma cannot play." and p["kind"] == "MKV", p
+    assert p["detail"] == "Could not open media. FFmpeg error"
+    assert "damaged" in lib.playbackProblem(fids["broken.mkv"], 1, "")["reason"]
+    assert "did not allow" in lib.playbackProblem(fids["broken.mkv"], 4, "")["reason"]
+    assert rows() == {"broken.mkv": True, "fine.mp4": False}, rows()
+    (folder / "fine.mp4").unlink()
+    assert "missing" in lib.playbackProblem(fids["fine.mp4"], 1, "")["reason"]
+    lib.shutdown()
+    print("Phase 6 unplayable files OK: reasons by error kind, missing files, cards marked for the session")
 
 
 def check_artist_pictures():

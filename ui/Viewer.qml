@@ -23,6 +23,17 @@ Panel {
         if (homeRows) shelfView.forceActiveFocus(); else grid.forceActiveFocus()
     }
     readonly property bool playingVideo:opened && file.section==="Videos"
+    // Asking marks the file's card as "Won't play" for this session.
+    readonly property var problem:playingVideo && video.error!==MediaPlayer.NoError ? library.playbackProblem(file.fid||"", video.error, video.errorString) : ({})
+    readonly property string codecs:{
+        if (!problem.reason) return ""
+        let m=video.metaData, out=[]
+        for (let [key, name] of [[MediaMetaData.FileFormat,"container"],[MediaMetaData.VideoCodec,"video"],[MediaMetaData.AudioCodec,"audio"]]) {
+            let v=m.stringValue(key)
+            if (v) out.push(name+" "+v)
+        }
+        return out.join(", ")
+    }
     function step(d) { stepViewer(d) }
     Shortcut { sequence:"]"; enabled:viewer.playingVideo; onActivated:nudgeSpeed(1) }
     Shortcut { sequence:"["; enabled:viewer.playingVideo; onActivated:nudgeSpeed(-1) }
@@ -248,8 +259,32 @@ Panel {
             }
             Caption {
                 anchors.centerIn:parent
-                visible:(photo.visible && photo.status===Image.Error) || (screen.visible && video.error!==MediaPlayer.NoError) || (file.ext==="pdf" && !!pdfLoader.item && pdfLoader.item.document.status===PdfDocument.Error)
+                visible:(photo.visible && photo.status===Image.Error) || (file.ext==="pdf" && !!pdfLoader.item && pdfLoader.item.document.status===PdfDocument.Error)
                 text:"Unsupported or unreadable file. Copy its path to open locally."
+            }
+            ColumnLayout {   // a video that will not play: why, what it is, and where it is
+                objectName:"playProblem"
+                anchors.centerIn:parent; width:Math.min(parent.width-60, 560); spacing:10
+                visible:!!viewer.problem.reason
+                Glyph { Layout.alignment:Qt.AlignHCenter; text:"\uE7BA"; font.pixelSize:34; color:"#ffb86b" }
+                Label { Layout.alignment:Qt.AlignHCenter; text:viewer.problem.title||""; font.pixelSize:20; font.weight:600; color:"white" }
+                Caption {
+                    objectName:"playReason"; Layout.fillWidth:true; wrapMode:Text.Wrap; horizontalAlignment:Text.AlignHCenter
+                    text:viewer.problem.reason||""; color:"#e6ebf2"
+                }
+                Caption {
+                    Layout.fillWidth:true; wrapMode:Text.Wrap; horizontalAlignment:Text.AlignHCenter
+                    text:[viewer.problem.kind? "File type "+viewer.problem.kind : "", viewer.codecs].filter(x=>x).join("   ·   ")
+                }
+                Caption {
+                    visible:!!viewer.problem.detail; Layout.fillWidth:true; wrapMode:Text.Wrap; horizontalAlignment:Text.AlignHCenter
+                    text:"Player said: "+(viewer.problem.detail||""); font.pixelSize:12
+                }
+                RowLayout {
+                    Layout.alignment:Qt.AlignHCenter
+                    ActionButton { text:"Show in folder"; onClicked:{let e=library.reveal(file.fid||""); if(e)notice(e)} }
+                    ActionButton { text:"Copy path"; onClicked:{library.copy(file.path);notice("Path copied")} }
+                }
             }
             Loader {
                 id:docLoader; anchors.fill:parent

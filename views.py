@@ -127,7 +127,7 @@ class Views:
         """Copies with per-viewer state. Every row has the same keys for QML models, including where and
         snippet, which are filled for documents that matched a search by their contents."""
         progress = self.activity.progress() if progress is None else progress
-        favs, inside = self.favs, getattr(self, "inside", {})
+        favs, inside, bad = self.favs, getattr(self, "inside", {}), getattr(self, "unplayable", ())
         out = []
         for i in rows:
             hit = inside.get(i["fid"])
@@ -135,7 +135,7 @@ class Views:
                 hit[2] = textindex.page_snippet(self.texts, hit[1], self.inside_text)
             out.append(dict(i, fav=i["fid"] in favs, progress=progress.get(i["fid"], 0.0),
                             where=hit[0] if hit else "", snippet=hit[2] if hit else "",
-                            at=hit[3] if hit and len(hit) > 3 else 0))
+                            at=hit[3] if hit and len(hit) > 3 else 0, bad=i["fid"] in bad))
         return out
 
     @Slot(str, str, str, str, str, int, int, result='QVariantMap')

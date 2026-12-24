@@ -880,6 +880,13 @@ ApplicationWindow {
                             Glyph { anchors.centerIn:parent; anchors.horizontalCenterOffset:2; text:"\uE768"; font.pixelSize:18; color:tile.hovered?"#10101a":"white" }
                         }
                         Favorite { visible:!!tile.modelData.fav && !grid.listMode; anchors { top:parent.top; left:parent.left; margins:8 } }
+                        Rectangle {   // tried this session and it would not play
+                            objectName:"wontPlay"
+                            visible:!!tile.modelData.bad; color:"#d8401a1a"; radius:7; border.color:"#ff8a6b"
+                            anchors { top:parent.top; right:parent.right; margins:8 }
+                            width:badText.width+16; height:24
+                            Caption { id:badText; anchors.centerIn:parent; text:"Won't play"; color:"white"; font.pixelSize:11; font.weight:700 }
+                        }
                         Progress { value:tile.modelData.progress||0 }
                         Rectangle {
                             visible:!grid.listMode; color:"#ca090d14"; radius:7; anchors { bottom:parent.bottom; right:parent.right; margins:9 }
@@ -1153,7 +1160,7 @@ ApplicationWindow {
             }
         }
         onPlayingChanged:function() { if (!audio.playing) saveQueuePlace() }
-        onErrorOccurred:notice("Cannot play this track. Check the file or codec.")
+        onErrorOccurred:{ let p=library.playbackProblem(song.fid||"", audio.error, audio.errorString); notice(p.reason||"Cannot play this track. Check the file or codec.") }
     }
     Dock { id: dock }
     MediaPlayer {

@@ -454,6 +454,11 @@ grab("course_page")
 w.continueCourse()
 QTest.qWait(400)
 assert viewer.property("visible") and w.property("file")["name"]=="Lesson 1.mp4"
+# The fake lesson cannot play: the viewer says why and offers the file's place.
+problem=w.findChild(QObject,"playProblem")
+wait_until(lambda: problem.property("visible"), 15)
+assert "Luma" in w.findChild(QObject,"playReason").property("text"), w.findChild(QObject,"playReason").property("text")
+grab("unplayable")
 assert lib.nextInFolder(w.property("file")["fid"])["name"]=="Lesson 2.mp4"
 # Bookmarks and notes: B and Shift+N, typing N in a note does not skip the lesson, the panel lists both.
 lesson=w.property("file")["fid"]
