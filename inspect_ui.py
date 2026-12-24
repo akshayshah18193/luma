@@ -458,11 +458,14 @@ assert lib.nextInFolder(w.property("file")["fid"])["name"]=="Lesson 2.mp4"
 # Bookmarks and notes: B and Shift+N, typing N in a note does not skip the lesson, the panel lists both.
 lesson=w.property("file")["fid"]
 marks=w.findChild(QObject,"marksPanel")
+# Shortcuts need the window to be active; a slow runner may still be settling after the viewer opened.
+w.requestActivate()
+wait_until(lambda: w.isActive() and viewer.property("playingVideo"), 10)
 QTest.keyClick(w,Qt.Key_B)
-QTest.qWait(150)
+wait_until(lambda: len(lib.marks(lesson))>0, 5)
 assert [m["kind"] for m in lib.marks(lesson)]==["bookmark"], lib.marks(lesson)
 QTest.keyClick(w,Qt.Key_N,Qt.ShiftModifier)
-QTest.qWait(200)
+wait_until(lambda: marks.property("typing"), 5)
 assert marks.property("visible") and marks.property("typing"), "Shift+N opens the note editor"
 for ch in "Nested scopes note":
     QTest.keyClick(w,ch)
