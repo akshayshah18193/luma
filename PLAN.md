@@ -331,8 +331,8 @@ Status: in progress on branch `phase-5-courses` (started from `phase-4-documents
 | Step | Status | Notes |
 |---|---|---|
 | 1. Photo dates for HEIC/HEIF, PNG and WebP; meta.db schema 3 | Done | `meta.read_png` (IHDR size, eXIf, tEXt/iTXt Creation Time in EXIF, ISO or RFC 1123 form; compressed iTXt ignored), `read_webp` (VP8X size, EXIF chunk with or without the Exif prefix), `read_heif` (meta box only: iinf Exif item, iloc versions 0 to 2 with one extent, largest ispe; mdat is never read beyond the Exif item). `read_photo` picks the reader by signature, not extension. meta.db schema 3 adds `version`; PNG, WebP, HEIC, HEIF and AVIF rows from before are read once more. Tests: phase 6 fixtures built in code, hostile and truncated files, and the 2 to 3 upgrade. The tag reader's slowness on missing files was not in path checks (0.04 ms each); left in the backlog. |
-| 2. ASS/SSA subtitle text | Next | |
-| 3. Artist pictures | | |
+| 2. ASS/SSA subtitle text | Done | `.ass` and `.ssa` beside a video are listed with SRT and VTT. `subtitles.parse_ass` reads `[Events]` by its Format line (Text last, commas kept), drops Comment lines, override blocks and `\\p` drawings, and turns `\\N`, `\\n` and `\\h` into line breaks and spaces. Tests: ASS and SSA samples, bad times, a missing Format line, a file found beside a video. |
+| 3. Artist pictures | Next | |
 | 4. Unplayable files: a clear message and a marked card | | |
 | 5. Picture-in-picture | | |
 | 6. Music sleep timer | | |

@@ -1,15 +1,64 @@
-"""Subtitle files beside a video: Movie.srt, Movie.en.srt or Movie.vtt. Text only; nothing in them is run."""
+"""Subtitle files beside a video: Movie.srt, Movie.en.srt, Movie.vtt, Movie.ass or Movie.ssa. Text only; nothing in them
+is run, and ASS/SSA styling, positions and drawings are dropped."""
 import os
 import re
 
-SUBTITLE_EXT = (".srt", ".vtt")
+SUBTITLE_EXT = (".srt", ".vtt", ".ass", ".ssa")
 SUBTITLE_MAX = 4 << 20
 CUE_TIME = re.compile(r"(?:(\d+):)?(\d{1,2}):(\d{2})[,.](\d{1,3})")
 TAGS = re.compile(r"<[^>]{0,200}>|\{\\[^}]{0,200}\}")
 
 
+ASS_TIME = re.compile(r"^\s*(\d+):(\d{1,2}):(\d{1,2})[.,](\d{1,3})\s*$")
+ASS_CODES = re.compile(r"\{[^}]{0,500}\}")
+
+
+def parse_ass(text):
+    """The Dialogue lines of an ASS/SSA [Events] section as plain cues. Comments, styles and drawings are dropped."""
+    fields, cues, events = None, [], False
+    for line in text.split("\n"):
+        line = line.strip()
+        if line.startswith("["):
+            events = line.lower() == "[events]"
+            continue
+        if not events:
+            continue
+        key, _, value = line.partition(":")
+        key = key.strip().lower()
+        if key == "format":
+            fields = [f.strip().lower() for f in value.split(",")]
+            continue
+        if key != "dialogue" or not fields or "text" not in fields:
+            continue
+        parts = value.split(",", len(fields) - 1)        # Text is last and may hold commas
+        if len(parts) != len(fields):
+            continue
+        row = dict(zip(fields, parts))
+
+        def ms(stamp):
+            m = ASS_TIME.match(stamp)
+            if not m:
+                return None
+            h, mi, s, f = m.groups()
+            return ((int(h) * 60 + int(mi)) * 60 + int(s)) * 1000 + int(f.ljust(3, "0")[:3])
+        start, end = ms(row.get("start", "")), ms(row.get("end", ""))
+        if start is None or end is None or end < start:
+            continue
+        body = row["text"]
+        if re.search(r"\{[^}]*\\p[1-9]", body):         # a vector drawing, not words
+            continue
+        body = ASS_CODES.sub("", body).replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ")
+        body = "\n".join(l.strip() for l in body.split("\n")).strip()
+        if body:
+            cues.append([start, end, body[:500]])
+        if len(cues) >= 20000:
+            break
+    cues.sort(key=lambda c: c[0])
+    return cues
+
+
 def parse_subtitles(raw):
-    """SRT or WebVTT bytes to [[start_ms, end_ms, text], ...]. Markup is removed; text stays plain."""
+    """SRT, WebVTT or ASS/SSA bytes to [[start_ms, end_ms, text], ...]. Markup is removed; text stays plain."""
     for encoding in ("utf-8-sig", "utf-16", "cp1252"):
         try:
             text = raw.decode(encoding)
@@ -18,6 +67,8 @@ def parse_subtitles(raw):
             continue
     else:
         return []
+    if re.search(r"^\s*\[(script info|events|v4\+? styles)\]", text[:20000], re.I | re.M):
+        return parse_ass(text.replace("\r\n", "\n").replace("\r", "\n"))
     cues = []
     for block in re.split(r"\r?\n\s*\r?\n", text.replace("\r\n", "\n")):
         lines = [l for l in block.strip().split("\n") if l.strip()]

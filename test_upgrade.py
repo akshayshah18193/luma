@@ -1504,6 +1504,33 @@ def heic_with(exif, iloc_version=0, brand=b"heic"):
 def phase_6():
     """Polish: photo dates for PNG, WebP and HEIF; ..."""
     check_photo_dates()
+    check_ass_subtitles()
+
+
+def check_ass_subtitles():
+    """ASS and SSA dialogue as plain text: commas kept, override codes, comments and drawings dropped."""
+    from subtitles import parse_subtitles, beside
+    ass = ("[Script Info]\r\nScriptType: v4.00+\r\n[V4+ Styles]\r\nFormat: Name, Fontname\r\nStyle: Default,Arial\r\n"
+           "[Events]\r\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\n"
+           "Dialogue: 0,0:00:01.50,0:00:03.00,Default,,0,0,0,,{\\an8\\b1}Hello, world\\Nsecond line\r\n"
+           "Comment: 0,0:00:02.00,0:00:04.00,Default,,0,0,0,,not shown\r\n"
+           "Dialogue: 0,0:00:00.20,0:00:00.90,Default,,0,0,0,,{\\p1}m 0 0 l 100 0 100 100{\\p0}\r\n"
+           "Dialogue: 0,1:02:03.4,1:02:05.00,Default,,0,0,0,,A\\hB\r\n"
+           "Dialogue: 0,bad,0:00:05.00,Default,,0,0,0,,skipped\r\n"
+           "Dialogue: 0,0:00:09.00,0:00:08.00,Default,,0,0,0,,ends before it starts\r\n")
+    cues = parse_subtitles(ass.encode("utf-8-sig"))
+    assert cues == [[1500, 3000, "Hello, world\nsecond line"], [3723400, 3725000, "A B"]], cues
+    ssa = ("[Script Info]\nScriptType: v4.00\n[Events]\nFormat: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, "
+           "Effect, Text\nDialogue: Marked=0,0:00:05.00,0:00:06.00,Default,,0000,0000,0000,,Plain SSA\n")
+    assert parse_subtitles(ssa.encode("cp1252")) == [[5000, 6000, "Plain SSA"]]
+    assert parse_subtitles(b"[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,x\n") == []    # no Format line
+    folder = use_profile("Phase6 subs") / "Show"
+    folder.mkdir()
+    (folder / "Episode.mkv").write_bytes(b"x")
+    (folder / "Episode.en.ass").write_text(ass, encoding="utf-8")
+    tracks = beside(folder / "Episode.mkv")
+    assert [t["label"] for t in tracks] == ["en   ·   ASS"] and tracks[0]["cues"] == cues, tracks
+    print("Phase 6 subtitles OK: ASS and SSA dialogue as plain text, found beside the video")
 
 
 def check_photo_dates():
