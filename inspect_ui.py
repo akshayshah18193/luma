@@ -214,6 +214,15 @@ if shutil.which("ffmpeg"):
     video.setProperty("position",3000)
     grab("video")
     assert video.property("position")>=2800
+    # Picture-in-picture keeps the same player going in a small window, and Back returns to the viewer.
+    w.enterPip()
+    QTest.qWait(400)
+    pip=w.findChild(QObject,"pipWindow")
+    assert w.property("pipActive") and pip.property("visible") and not viewer.property("visible")
+    assert video.property("source").toString() and video.property("position")>=2800, "the video goes on"
+    w.returnFromPip()
+    QTest.qWait(300)
+    assert viewer.property("visible") and not pip.property("visible") and video.property("source").toString()
     viewer.close()
     QTest.qWait(300)
     # Reaching the end marks it watched and offers the next video in the row.
@@ -484,6 +493,26 @@ hit=lib.query("Videos","nested scopes","","","",0,60)["rows"]
 assert [r["fid"] for r in hit]==[lesson] and hit[0]["where"]=="Note 0:00", hit
 for m in lib.marks(lesson):
     lib.deleteMark(m["kind"],m["id"])
+# Picture-in-picture: P hands the player to a small window; Back returns it; opening another file ends it.
+# The fake lesson cannot play, so the window is checked through the functions the P key and buttons call.
+pip=w.findChild(QObject,"pipWindow")
+video=w.findChild(QObject,"video")
+w.setProperty("pipActive",True)
+QMetaObject.invokeMethod(pip,"show")
+QTest.qWait(200)
+viewer.close()
+QTest.qWait(300)
+assert w.property("file")["name"]=="Lesson 1.mp4", "closing the viewer for picture-in-picture keeps the video"
+w.returnFromPip()
+QTest.qWait(300)
+assert viewer.property("visible") and not pip.property("visible") and not w.property("pipActive")
+w.setProperty("pipActive",True)
+w.closePip()
+QTest.qWait(200)
+left=w.property("file")
+left=left.toVariant() if hasattr(left,"toVariant") else left
+assert not w.property("pipActive") and not (left or {}).get("fid"), "closing picture-in-picture ends the video"
+assert video.property("source").toString()==""
 viewer.close()
 QTest.qWait(300)
 lib.markWatched(cards[0]["id"],"Module 1",True)

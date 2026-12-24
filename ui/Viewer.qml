@@ -16,6 +16,12 @@ Panel {
     background:Rectangle { radius:theater?0:20; color:theater?"black":"#181d27"; border.color:theater?"transparent":"#334054" }
     onAboutToHide: if (pdfLoader.item) pdfLoader.item.remember()
     onClosed:{
+        if (pipActive) {               // the video goes on in the small window
+            slideshow=false; showFacts=false; setTheater(false)
+            refreshShelves(); updateResults(true)
+            if (homeRows) shelfView.forceActiveFocus(); else grid.forceActiveFocus()
+            return
+        }
         saveVideoProgress(); upNext.stop(); pendingResume=0; video.resumedFrom=""
         subs=[]; subIndex=-1; cue=""; nextUp=({}); slideshow=false; showFacts=false
         setTheater(false);video.stop();video.source="";fileUrl="";file={}
@@ -61,6 +67,7 @@ Panel {
     Shortcut { sequence:"Left"; enabled:viewer.playingVideo && video.seekable; onActivated:video.position=Math.max(0,video.position-10000) }
     Shortcut { sequences:["Space","K"]; enabled:viewer.playingVideo && !(win.activeFocusItem instanceof AbstractButton); onActivated:togglePlay(video) }
     Shortcut { sequence:"F"; enabled:viewer.playingVideo; onActivated:setTheater(!theater) }
+    Shortcut { sequence:"P"; enabled:viewer.playingVideo && !marks.typing; onActivated:enterPip() }
     Shortcut { sequence:"M"; enabled:viewer.opened; onActivated:silent=!silent }
     readonly property bool readingPdf:opened && file.ext==="pdf" && !!pdfLoader.item
     Shortcut { sequences:[StandardKey.Find]; enabled:viewer.readingPdf; onActivated:pdfLoader.item.find() }
@@ -343,6 +350,11 @@ Panel {
             visible:screen.visible; Layout.fillWidth:true
             Layout.margins:theater?12:0
             Transport { Layout.fillWidth:true; player:video }
+            ToolButton {
+                objectName:"pipButton"; text:"\uE8A7"; font.family:"Segoe MDL2 Assets"
+                Accessible.name:"Picture in picture"; ToolTip.visible:hovered; ToolTip.text:"Picture in picture  (P)"
+                enabled:video.error===MediaPlayer.NoError; onClicked:enterPip()
+            }
             ToolButton {
                 objectName:"marksButton"; text:"\uE70B"; font.family:"Segoe MDL2 Assets"
                 Accessible.name:"Bookmarks and notes"; ToolTip.visible:hovered; ToolTip.text:"Bookmarks and notes  (B, Shift+N)"

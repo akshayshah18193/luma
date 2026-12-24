@@ -82,6 +82,33 @@ ApplicationWindow {
         if (player) player.playing ? player.pause() : player.play()
     }
     function nudgeVolume(step) { volume = Math.max(0, Math.min(1, volume + step)); silent = false }
+    // Picture-in-picture: the player's output moves to a small window and the viewer closes without stopping it.
+    property bool pipActive: false
+    function enterPip() {
+        if (!viewer.playingVideo || video.error !== MediaPlayer.NoError) return
+        pipActive = true
+        pip.label = file.title || file.name || ""
+        video.videoOutput = pip.output
+        pip.place(); pip.show()
+        viewer.close()
+    }
+    function returnFromPip() {
+        if (!pipActive) return
+        pipActive = false
+        pip.hide()
+        video.videoOutput = viewer.screen
+        viewer.open()
+    }
+    function closePip() {
+        if (!pipActive) return
+        pipActive = false
+        pip.hide()
+        video.videoOutput = viewer.screen
+        saveVideoProgress(); upNext.stop(); video.stop(); video.source = ""
+        subs = []; subIndex = -1; cue = ""; nextUp = ({}); fileUrl = ""; file = ({})
+        refreshShelves()
+    }
+    PipWindow { id: pip; player: video; onBack: returnFromPip(); onDismissed: closePip() }
     function setTheater(on) {
         if (on === theater) return
         if (on) {
@@ -294,6 +321,7 @@ ApplicationWindow {
             playAt(library.enqueueList(rows.map(r => r.fid), i, false))
             return
         }
+        closePip()                     // opening something else ends picture-in-picture
         saveVideoProgress()
         upNext.stop()
         video.stop(); video.source=""
@@ -361,7 +389,7 @@ ApplicationWindow {
         audio.source = library.source(song.fid)     // ready but paused: Play continues where it stopped
     }
     function saveQueuePlace() { if (song.fid) library.saveQueuePlace(songIndex, audio.position) }
-    onClosing: saveQueuePlace()
+    onClosing: { saveQueuePlace(); if (pipActive) { saveVideoProgress(); pip.hide() } }
     Timer { interval:10000; repeat:true; running:audio.playing; onTriggered:saveQueuePlace() }
     function playAt(i) {
         let next=library.song(i)
@@ -1159,7 +1187,7 @@ ApplicationWindow {
                 position=pendingAudioSeek; pendingAudioSeek=0
             }
         }
-        onPlayingChanged:function() { if (!audio.playing) saveQueuePlace() }
+        onPlayingChanged:function() { if (!audio.playing) saveQueuePlace(); else if (pipActive) video.pause() }   // one sound at a time
         onErrorOccurred:{ let p=library.playbackProblem(song.fid||"", audio.error, audio.errorString); notice(p.reason||"Cannot play this track. Check the file or codec.") }
     }
     Dock { id: dock }
@@ -1179,7 +1207,7 @@ ApplicationWindow {
                 library.savePosition(file.fid, duration, duration)
                 resumedFrom=""
                 if (theater) setTheater(false)
-                if (nextVideo()>=0) upNext.begin()
+                if (nextVideo()>=0 && !pipActive) upNext.begin()
             }
         }
         onErrorOccurred:pendingResume=0
