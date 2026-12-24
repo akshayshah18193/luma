@@ -69,7 +69,11 @@ needed.
 - Thumbnails from about 15% into each video, made only for cards on screen and cached.
 - Resume where you stopped, with Start over; progress bars on cards.
 - When a video ends, the next episode or lesson in the same folder plays after a countdown you can cancel.
-- Speed from 0.5x to 2x, audio track choice, embedded subtitles and `.srt`/`.vtt` files beside the video.
+- Speed from 0.5x to 2x, audio track choice, embedded subtitles and `.srt`, `.vtt`, `.ass` or `.ssa` files beside
+  the video.
+- **Picture-in-picture** (`P`): the video moves to a small always-on-top window and keeps playing while you browse.
+- A video that will not play says why (format or codec, damaged file, access, missing), with its codecs when known,
+  and its card shows "Won't play".
 - Automatic categories (Movies, Knowledge & Learning, Unsorted) from folder and file names, which you can
   change per file, or for a whole folder with **Label this folder** (your per-file labels still win, and
   the notice offers Undo).
@@ -97,15 +101,17 @@ needed.
 
 - Songs, Albums and Artists views from ID3, FLAC, MP4/M4A and Ogg/Opus tags. Untagged files named
   "Artist - Title" are split, and albums fall back to folder names.
-- Embedded cover art, saved once per album; `cover.jpg` and `folder.jpg` are used too.
+- Embedded cover art, saved once per album; `cover.jpg` and `folder.jpg` are used too. Artists show
+  `artist.jpg`, a `folder.jpg` named after them, or an album cover.
 - Shuffle, repeat, Up next, and a saved play queue: after a restart, the last song waits where you stopped.
 - Playlists in the order you arrange, with rename and delete.
 - A 5-band equalizer with a live meter and Flat, Bass and Voice presets.
+- A sleep timer: 15, 30 or 60 minutes or the end of the track, with a gentle fade.
 
 ### Pictures
 
-- A month-by-month timeline. Dates come from the camera's EXIF date, then dates in file names such as
-  `IMG_20230512_101500.jpg`, then the file date.
+- A month-by-month timeline. Dates come from the camera's EXIF date (JPEG, TIFF, PNG, WebP, HEIC, HEIF and
+  AVIF), then dates in file names such as `IMG_20230512_101500.jpg`, then the file date.
 - Zoom with the wheel or a double-click, pan by dragging, a slideshow, rotate the view without changing the
   file, and a details panel with camera and size.
 
@@ -166,6 +172,7 @@ Luma keeps everything it knows in `%LOCALAPPDATA%\LumaLocal`. Your media folders
 | `text.db` | The searchable text of your documents, at most 1 GB | Documents are read again in the background |
 | `meta.db`, `covers\` | Photo dates, song tags and album covers | Read again in the background |
 | `thumbs\` | Thumbnails, up to 256 MB (Clear thumbnails in Manage folders) | Made again when needed |
+| `scan.json` | Only while a scan is paused: where it stopped | The next scan starts from the beginning |
 | `ui.ini` | Window size, section, sort, volume and EQ | Defaults return |
 
 - Damaged databases are set aside as `*.damaged-<time>` and rebuilt rather than overwritten.
@@ -188,6 +195,7 @@ Press `F1` or `?` in Luma for the full list.
 | `L` | Favorite |
 | `Space` or `K`, `Left` and `Right` | Play or pause, seek 10 seconds |
 | `F` | Fullscreen video |
+| `P` | Picture-in-picture (video) or slideshow (pictures) |
 | `[` and `]` | Video speed |
 | `N` | Next episode or lesson |
 | `B`, `Shift+N` | Bookmark, or a note at the current time (`Ctrl+Enter` saves) |
@@ -205,20 +213,20 @@ Press `F1` or `?` in Luma for the full list.
 - Office previews show structure, not formatting: no fonts, images, charts or formula evaluation
   (spreadsheets show their saved values). Sheets show their first 200 rows and 50 columns.
 - Scanned PDFs and photos of text have no text to search yet.
-- Photo dates are read from JPEG and TIFF EXIF. HEIC, PNG and RAW files use dates from names or the file.
-- ASS/SSA subtitle styling is not supported. Artist pages show initials, not photos.
-- A paused scan does not survive closing Luma; the next launch scans again.
+- RAW photos other than DNG use dates from names or the file.
+- ASS/SSA subtitles show their text only, without styling or positions.
+- Picture-in-picture shows one video at a time and is not offered for a video that failed to play.
 - The build is unsigned and portable (no installer yet).
 
 ## Roadmap
 
 The full plan, with goals, tests and decisions for each phase, is in [PLAN.md](PLAN.md). Past releases are
 in [CHANGELOG.md](CHANGELOG.md); 0.9 brought search inside documents, the PDF reader and real previews, and
-0.10 brought courses, bookmarks and notes.
+0.10 brought courses, bookmarks and notes, and 0.11 brought picture-in-picture, more photo dates, artist pictures and
+a sleep timer.
 
 | Release | Theme | What it brings |
 |---|---|---|
-| 0.11 | **Polish** | Picture-in-picture video, clear messages for files that will not play, photo dates for HEIC, PNG and WebP, artist pictures, ASS/SSA subtitle text, scans that resume after closing, and a music sleep timer. |
 | 0.12 | **Storage insight** | Duplicate files, where your space goes, and folder health. Report only: nothing is ever deleted. |
 | 1.0 | **Stable** | Tested on 250,000 files, crash and upgrade recovery tests, accessibility with Narrator and keyboard only, a diagnostics page, an optional installer and a signed build. |
 

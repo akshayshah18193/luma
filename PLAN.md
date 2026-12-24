@@ -14,7 +14,7 @@ Last updated: 2026-12-23. Phase 3 is built on branch `phase-3-durable`; phases 4
 | R | - | Git, GitHub and release pipeline: see RELEASE_PLAN.md | Pipeline live, v0.8.0 published; ruleset not applied yet |
 | 4 | 0.9 | Documents you can find: full-text search and better document viewers | Shipped in v0.10.0 (no separate v0.9.0 release) |
 | 5 | 0.10 | Courses: lessons, progress, bookmarks and notes | Shipped: v0.10.0 (PR #6, with phase 4) |
-| 6 | 0.11 | Polish: picture-in-picture, codec messages, more photo dates, artist pictures | In progress on `phase-6-polish` |
+| 6 | 0.11 | Polish: picture-in-picture, codec messages, more photo dates, artist pictures | Built on `phase-6-polish` (0.11.0), waiting for its pull request |
 | 7 | 0.12 | Storage insight: duplicates and space, report only | Planned |
 | 8 | 1.0 | Stabilize and ship | Planned |
 
@@ -337,7 +337,7 @@ Status: in progress on branch `phase-5-courses` (started from `phase-4-documents
 | 5. Picture-in-picture | Done | `ui/PipWindow.qml`: a frameless, always-on-top tool window (420 x 236, bottom right, dragged anywhere, double-click returns) with play/pause, Back to Luma and Close. The same `MediaPlayer` keeps playing: only `videoOutput` moves. P or the button beside the speed starts it; the viewer closes without stopping the video. Opening another file ends it; music starting pauses it; Up next does not start while it is shown. Not offered for a video with an error. Tests: UI test on a real clip (keeps playing and position, Back returns) and the close path. |
 | 6. Music sleep timer | Done | A moon button in the Dock: 15, 30 or 60 minutes, End of this track, or Off, with the time left beside it. Music fades over the last 5 seconds (`musicVolume` = volume x fade, video volume untouched) and pauses; End of track pauses instead of moving on. Tests: UI test runs a short timer to its end, End of track, 30 minutes and Off. |
 | 7. A paused scan survives closing | Done | When a scan pauses, the scan thread saves `scan.json` beside index.db (roots, left-out folders, the folder stack, files found, folders seen, failures); the folder being listed is listed again on resume. Closing Luma keeps it; the next start waits, paused, as "Paused since last time", and Resume continues (the file is deleted once running). A finished scan, Cancel (`app.cancel`, including a save that lands just after it), a changed folder list, changed left-out folders or a damaged file discard it. Tests: phase 6 pauses after six folders, simulates closing, restarts and resumes to the full count; Cancel, changed roots and a damaged file. The full run also caught fresh reader records missing the meta version, which made a moved PNG read again. |
-| 8. Docs, 0.11.0, Build | Next | |
+| 8. Docs, 0.11.0, Build | Done | VERSION 0.11.0, CHANGELOG, README.txt, README.md (features, shortcuts, data table with scan.json, limitations, roadmap); screenshots regenerated. Build.bat: packaged selftest passed; release\Luma 134 MB, 600 files (0.10: 134 MB, 599). |
 
 ### 6.0 What the code already has (read before planning, 2026-12-24)
 - `meta.read_photo` reads JPEG APP1 and TIFF/DNG EXIF only (`PHOTO_EXT`). Every picture is already queued for the metadata reader, so PNG, WebP and HEIC files have meta.db rows with no date; their size and time match, so they would never be read again. meta.db therefore goes to **schema 3** with a `version` column: a picture row of these types written before version 3 is stale and read once more. meta.db stays rebuildable, so no backup.
@@ -403,6 +403,14 @@ All phase 6 tests pass (`test_upgrade.py` phase 6, `inspect_ui.py`), Build.bat's
 ## Backlog (unscheduled, keep modular and offline)
 
 OCR for screenshots and scanned PDFs, local semantic search, face grouping with explicit consent, similar-photo detection, movie metadata from local NFO files, backup and restore of library.json and activity.db, multiple profiles, a guided physical-organization tool (only with the full Agents.md safeguards).
+
+## Phase 6 outcome (2026-12-24)
+
+- Done: photo dates for PNG, WebP, HEIC, HEIF and AVIF (meta.db schema 3); ASS/SSA subtitle text; artist pictures; a plain reason when a file will not play, and a "Won't play" card mark; picture-in-picture (`ui/PipWindow.qml`); a music sleep timer; a paused scan saved to scan.json and resumed after closing.
+- Tests: `test_upgrade.py` phase 6 (dates with hostile files and the 2 to 3 upgrade, subtitles, artist pictures, playback problems, paused scan across a simulated restart), `inspect_ui.py` (unplayable lesson, picture-in-picture on a real clip, sleep timer), all earlier phases, `check.py`, lint and the packaged selftest pass.
+- Size: 134 MB, 600 files; within the 2 MB budget.
+- Changed from the plan: the unplayable-file mark lasts for the session only (not saved); picture-in-picture has no resize handle (it can be dragged and returns on double-click); a paused scan waits for Resume rather than offering Resume or Scan again (Cancel then F5 scans again).
+- Not done, moved on: the tag reader's slowness on missing files (not in path checks; backlog).
 
 ## Phase 5 outcome (2026-12-24)
 

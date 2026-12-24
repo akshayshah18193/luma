@@ -1,3 +1,13 @@
+# 0.11.0 Polish
+
+- Picture-in-picture: press P, or the button beside the speed, and the video moves to a small window that stays on top and keeps playing while you browse. Drag it anywhere; hover for Play/Pause, Back to Luma and Close, or double-click to return. Opening another file or starting music ends or pauses it.
+- When a video will not play, the viewer says why: a format or codec Luma cannot play, a damaged or incomplete file, access denied by Windows, or a missing file. It shows the file type, the container and codecs when known, and the player's own message, with Show in folder and Copy path. The card shows "Won't play" for the rest of the session.
+- Photo dates are read from PNG (eXIf and Creation Time), WebP (EXIF) and HEIC, HEIF and AVIF (the Exif item), from headers only. Pictures of these types that Luma has already seen are read once more after the upgrade. meta.db moves to schema 3; it is rebuildable.
+- Artist cards and pages show a picture: `artist.jpg` or `artist.png` above the artist's album folders, `folder.jpg` in a folder named after the artist, or else the first album cover. Initials remain the last resort.
+- ASS and SSA subtitles beside a video are shown as plain text; styling, positions and drawings are dropped.
+- Sleep timer for music, from the moon button in the music bar: 15, 30 or 60 minutes or the end of the current track. Music fades over the last 5 seconds and pauses.
+- A paused scan survives closing Luma. Its progress is saved to scan.json beside the index; the next start shows "Paused since last time" and Resume continues where it stopped. Cancel, a changed folder list or a damaged file means a normal scan instead.
+
 # 0.10.0 Courses
 
 - Folders of lessons become courses. Luma starts from folders with learning videos and climbs through section-like folders (Module 1, Week 2, Chapter 3, 01 Basics...) to the course folder, so "Python/Module 1" and "Python/Module 2" make one course and "Study/Python" and "Study/Rust" make two. A course needs at least 3 lessons. Lessons are ordered naturally (Lesson 2 before Lesson 10); documents in the course folder are listed as its resources.

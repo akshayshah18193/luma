@@ -1,4 +1,4 @@
-Luma Desktop 0.10.0  |  Windows x64
+Luma Desktop 0.11.0  |  Windows x64
 
 Extract the whole Windows ZIP and double-click Luma.exe. Keep _internal
 beside it. In the development folder, double-click Start.bat. Close any
@@ -43,6 +43,10 @@ appear when a file has them. Press L or use a heart to add a favorite.
 In the music bar, S shuffles, R cycles repeat and Q shows Up next.
 Watch progress, play history and favorites are kept in activity.db
 beside library.json. Deleting it resets them and touches no files.
+Press P in a video for picture-in-picture: a small window that stays on
+top and keeps playing while you browse. A video that will not play
+says why, and its card shows Won't play. The moon button in the music
+bar is a sleep timer (15, 30, 60 minutes or end of track).
 
 Pictures sorted Newest or Oldest appear as a timeline grouped by month.
 Click a year on the right to jump to it. Dates come from the camera's
@@ -148,15 +152,16 @@ Office previews show structure, not formatting: no fonts, colors,
 images, charts or formula evaluation (spreadsheets show saved values).
 Previews show the first 200 rows and 50 columns of a sheet. Scanned
 PDFs have no text to search until text recognition arrives. Subtitles can be
-embedded or .srt/.vtt files beside the video; ASS/SSA styling is not
-supported. Photo dates are read from JPEG and TIFF EXIF; HEIC, PNG and
-RAW files use name or file dates. Song tags cover MP3, FLAC, M4A, AAC
-and Ogg/Opus; WAV and WMA use names and folders. Artist pages show
-initials, not photos. Thumbnails are stored in %LOCALAPPDATA%\LumaLocal\thumbs,
+embedded or .srt, .vtt, .ass or .ssa files beside the video; ASS/SSA
+styling is not shown, only the text. Photo dates are read from JPEG,
+TIFF, PNG, WebP, HEIC, HEIF and AVIF; RAW files other than DNG use name
+or file dates. Song tags cover MP3, FLAC, M4A, AAC and Ogg/Opus; WAV and
+WMA use names and folders. Artist pictures come from artist.jpg, a
+folder.jpg named after the artist, or an album cover. Thumbnails are stored in %LOCALAPPDATA%\LumaLocal\thumbs,
 up to 256 MB. Use Clear thumbnails in Manage folders to remove them.
 Videos and pictures that Qt cannot decode keep icon cards.
-Every rescan still reads all folder listings. A paused scan does not
-survive closing Luma; the next launch scans again. If Windows reports
+Every rescan still reads all folder listings. A paused scan is saved
+to scan.json; after closing Luma it waits, paused, for Resume. If Windows reports
 too many changes at once, Luma runs a full rescan instead. Thumbnails
 for the newest 240 pictures and 60 videos are made in the background
 when Luma is idle (no scan, tag reading or open viewer).
