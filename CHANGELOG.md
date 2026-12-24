@@ -1,3 +1,11 @@
+# 0.12.0 Storage insight
+
+- A Storage button beside Folders opens three reports. They only report: nothing in them changes, moves or deletes a file, and Show in folder only selects the item in File Explorer.
+- Space: the total size, each source folder (offline ones are kept from the last scan), each kind and file type, and the 50 largest files. Open a source folder to see its subfolders and files, largest first, and go deeper or back up. A growth line shows the size over the last 100 scans; scans from before 0.12 count files only. Everything comes from the index in memory, without reading the disk, and a large library is measured on a background thread.
+- Duplicates: press Find duplicates and Luma compares files of 64 KB or more that share a size, using their first and last 64 KB, then reads the matching ones in full (SHA-256) to be sure. Groups are listed by the space their extra copies take, each copy with Show in folder and Copy path. Nothing is read before you ask. Reading pauses for scans, tag and document reading and video, and Pause holds it. Hashes are kept in dup.db, so later visits are instant and only new or changed files are read; dup.db is rebuildable. Files are opened so they can still be renamed or moved while Luma reads them.
+- Health: offline source folders, folders and files the last scan could not read (up to 200 of each), documents that could not be read for search, files that would not play since Luma started, and folders you left out.
+- index.db gains a bytes column in its scan log and a list of unreadable places. Both are added in place, so 0.11 can still open the index.
+
 # 0.11.0 Polish
 
 - Picture-in-picture: press P, or the button beside the speed, and the video moves to a small window that stays on top and keeps playing while you browse. Drag it anywhere; hover for Play/Pause, Back to Luma and Close, or double-click to return. Opening another file or starting music ends or pauses it.

@@ -54,6 +54,8 @@ needed.
 | **Spreadsheets:** a grid per sheet, with dates and numbers in place | **Presentations:** one card per slide, with speaker notes |
 | ![Documents grouped by type](docs/images/documents.png) | ![A Word document previewed with its headings](docs/images/document-preview.png) |
 | **Documents:** PDF, Word, Excel, PowerPoint, OpenDocument, EPUB and text | **Previews:** headings, paragraphs and tables, never running anything in the file |
+| ![Storage: space per source folder, kind and type](docs/images/storage-space.png) | ![Storage: groups of identical files](docs/images/storage-duplicates.png) |
+| **Storage:** where your space goes, by folder, kind and type | **Duplicates:** identical files grouped by the space their copies take |
 
 ### Home
 
@@ -139,6 +141,20 @@ needed.
 - **Pause and resume** a long scan.
 - **Moves and renames** keep favorites, progress, history, labels, playlist places, tags and thumbnails.
 
+### Storage
+
+Report only: nothing here changes, moves or deletes a file.
+
+- **Space:** the size of each source folder, kind and file type, the largest files, and a growth line over
+  the last 100 scans. Open any folder to see its largest subfolders and files.
+- **Duplicates:** files of 64 KB or more that share a size are compared by their first and last 64 KB, and
+  only the matching ones are read in full (SHA-256). Nothing is read until you press Find duplicates; it
+  waits while Luma is busy, and Pause holds it. Results are cached, so later visits are instant.
+- **Health:** offline sources, folders and files a scan could not read, documents that could not be read
+  for search, files that would not play, and folders you left out.
+
+![Storage health: what Luma could not reach or read](docs/images/storage-health.png)
+
 ![Luma in a narrow window](docs/images/compact.png)
 
 ## Download and run
@@ -148,7 +164,7 @@ needed.
 2. Optional but recommended: check it against `SHA256SUMS.txt` from the same release.
 
    ```powershell
-   Get-FileHash .\Luma-0.9.0-Windows-x64.zip -Algorithm SHA256
+   Get-FileHash .\Luma-0.12.0-Windows-x64.zip -Algorithm SHA256
    ```
 
    or, in Git Bash, WSL, Linux or macOS: `sha256sum -c SHA256SUMS.txt`.
@@ -167,9 +183,10 @@ Luma keeps everything it knows in `%LOCALAPPDATA%\LumaLocal`. Your media folders
 | File | Holds | If deleted |
 |---|---|---|
 | `library.json` | Your folders, left-out folders, playlists, manual labels, folder rules and course choices | Luma starts empty; your files are untouched |
-| `index.db` | The file index | Rebuilt by the next scan |
+| `index.db` | The file index, the scan log and the places the last scan could not read | Rebuilt by the next scan |
 | `activity.db` | Favorites, watch progress, play history, the saved queue, PDF reading places, bookmarks and notes | Those reset; your files are untouched |
 | `text.db` | The searchable text of your documents, at most 1 GB | Documents are read again in the background |
+| `dup.db` | Duplicate-finding hashes, only after you use Find duplicates | Files are read again the next time you look |
 | `meta.db`, `covers\` | Photo dates, song tags and album covers | Read again in the background |
 | `thumbs\` | Thumbnails, up to 256 MB (Clear thumbnails in Manage folders) | Made again when needed |
 | `scan.json` | Only while a scan is paused: where it stopped | The next scan starts from the beginning |
@@ -216,18 +233,18 @@ Press `F1` or `?` in Luma for the full list.
 - RAW photos other than DNG use dates from names or the file.
 - ASS/SSA subtitles show their text only, without styling or positions.
 - Picture-in-picture shows one video at a time and is not offered for a video that failed to play.
+- Duplicates ignore files under 64 KB. Storage reports only; there is no clean-up yet.
 - The build is unsigned and portable (no installer yet).
 
 ## Roadmap
 
 The full plan, with goals, tests and decisions for each phase, is in [PLAN.md](PLAN.md). Past releases are
 in [CHANGELOG.md](CHANGELOG.md); 0.9 brought search inside documents, the PDF reader and real previews, and
-0.10 brought courses, bookmarks and notes, and 0.11 brought picture-in-picture, more photo dates, artist pictures and
-a sleep timer.
+0.10 brought courses, bookmarks and notes, 0.11 brought picture-in-picture, more photo dates, artist pictures and
+a sleep timer, and 0.12 brought the Storage reports: space, duplicates and health.
 
 | Release | Theme | What it brings |
 |---|---|---|
-| 0.12 | **Storage insight** | Duplicate files, where your space goes, and folder health. Report only: nothing is ever deleted. |
 | 1.0 | **Stable** | Tested on 250,000 files, crash and upgrade recovery tests, accessibility with Narrator and keyboard only, a diagnostics page, an optional installer and a signed build. |
 
 Ideas for later, always offline and opt-in: text recognition (OCR) for screenshots and scanned PDFs, local
@@ -272,9 +289,10 @@ regenerates the images in `docs/images`.
 | `app.py`, `store.py`, `watch.py`, `moves.py` | Scanner, file index, Windows change notices, move detection |
 | `activity.py`, `meta.py`, `thumbs.py` | Favorites, progress, reading places, bookmarks and notes; tags, photo dates and video lengths; thumbnails |
 | `courses.py` | Course detection, lesson order, progress, topics and folder renames for course choices |
+| `storage.py`, `dupes.py` | The space report; duplicate finding and dup.db (report only) |
 | `docread.py`, `textindex.py`, `opener.py` | Document text and previews; the text index and its reader; Open in app checks |
 | `classify.py`, `subtitles.py`, `sound.py`, `equalizer.c` | Categories, subtitle files, the equalizer |
-| `Main.qml`, `ui/`, `City.qml`, `Orbit.qml` | The Qt Quick interface (`ui/PdfViewer.qml`, `ui/DocPreview.qml` for documents, `ui/MarksPanel.qml` for bookmarks and notes) |
+| `Main.qml`, `ui/`, `City.qml`, `Orbit.qml` | The Qt Quick interface (`ui/PdfViewer.qml`, `ui/DocPreview.qml` for documents, `ui/MarksPanel.qml` for bookmarks and notes, `ui/StoragePanel.qml` for Storage) |
 | `docfixtures.py`, `bench_text.py` | Generated test documents; the document search benchmark |
 | `scripts/` | Lint, packaging, release notes, version and size checks, screenshots |
 | `.github/workflows/` | Checks on every pull request and the release pipeline |

@@ -1,4 +1,6 @@
 import tempfile,os,threading,wave,zipfile
+import ci
+ci.install("check.py")      # on GitHub, a failure here also becomes a readable annotation
 from pathlib import Path
 with tempfile.TemporaryDirectory() as t:
  os.environ['LOCALAPPDATA']=t

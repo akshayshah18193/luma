@@ -1968,18 +1968,36 @@ def check_space_report():
 PHASES = {name[6:]: fn for name, fn in globals().items() if name.startswith("phase_") and callable(fn)}
 
 
+def run_one(key):
+    """Run one phase in this process. True when it passed."""
+    print(f"--- phase {key}", flush=True)
+    try:
+        PHASES[key]()
+        return True
+    except Exception:
+        traceback.print_exc()
+        ci.annotate(f"test_upgrade phase {key}", traceback.format_exc())
+        print(f"--- phase {key} FAILED", flush=True)
+        return False
+
+
 def main(selected):
+    """One phase runs here; several run one after another, each in its own Python process. Luma itself makes one
+    Library per run, while each phase makes many, and leftovers of one phase must not decide whether the next
+    passes (PLAN.md, phase 8: a crash seen only when phase 7 followed phase 6 in one process)."""
+    keys = selected or sorted(PHASES, key=int)
+    if len(keys) == 1:
+        return 0 if run_one(keys[0]) else 1
+    import subprocess
     failed = []
-    for key in selected or sorted(PHASES, key=int):
-        print(f"--- phase {key}")
-        try:
-            PHASES[key]()
-        except Exception:
-            traceback.print_exc()
-            ci.annotate(f"test_upgrade phase {key}", traceback.format_exc())
+    for key in keys:
+        code = subprocess.call([sys.executable, "-u", "-X", "faulthandler", os.path.abspath(__file__), key])
+        if code:
+            if code not in (0, 1):                     # the process died instead of reporting a failure
+                print(f"--- phase {key} CRASHED (exit code {code})", flush=True)
+                ci.annotate(f"test_upgrade phase {key}", f"The phase {key} process ended with exit code {code}.")
             failed.append(key)
-            print(f"--- phase {key} FAILED")
-    print("All phases passed" if not failed else f"Failed phases: {', '.join(failed)}")
+    print("All phases passed" if not failed else f"Failed phases: {', '.join(failed)}", flush=True)
     return 1 if failed else 0
 
 

@@ -1,4 +1,4 @@
-Luma Desktop 0.11.0  |  Windows x64
+Luma Desktop 0.12.0  |  Windows x64
 
 Extract the whole Windows ZIP and double-click Luma.exe. Keep _internal
 beside it. In the development folder, double-click Start.bat. Close any
@@ -145,6 +145,17 @@ app hands a document to the app Windows uses for its type after asking;
 files with macros, scripts, embedded objects or PDF JavaScript are
 refused. A PDF is held open only while it is shown.
 
+Storage, beside Folders, reports where space goes, what is duplicated
+and what Luma could not read. Space shows each source folder, kind and
+type, the largest files and growth over time, and opens any folder to
+its largest subfolders and files. Find duplicates compares files of 64
+KB or more that share a size, then reads matching ones in full to be
+sure; it waits while Luma is busy and Pause holds it. Its hashes are
+kept in dup.db, which can be deleted. Health lists offline sources,
+folders and files a scan could not read, documents that could not be
+read for search, files that would not play and left-out folders. These
+pages never change, move or delete a file.
+
 Limitations
 Some codecs and password-protected PDFs cannot be previewed. Old .doc,
 .xls and .ppt files show rough text only. PDF links stay inactive.
@@ -165,6 +176,8 @@ to scan.json; after closing Luma it waits, paused, for Resume. If Windows report
 too many changes at once, Luma runs a full rescan instead. Thumbnails
 for the newest 240 pictures and 60 videos are made in the background
 when Luma is idle (no scan, tag reading or open viewer).
+Duplicates ignore files under 64 KB. A file renamed and moved at once
+outside a Live folder is read again by Find duplicates.
 This is an unsigned portable build.
 
 Source build from the project folder (Windows x64, Python 3.12)

@@ -236,13 +236,13 @@ class Library(QObject, Views, PlayQueue, Playlists):
             self.storage_building = key
             files, roots = key
             online = {r: os.path.isdir(r) for r in roots}
+            try:                                 # a small query, read here: the thread only works in memory
+                import store
+                history = store.history(app.index_path)
+            except Exception:
+                history = []
 
             def measure():
-                try:
-                    import store
-                    history = store.history(app.index_path)
-                except Exception:
-                    history = []
                 try:
                     report = storage.Report(files, roots, online)
                 except Exception:
@@ -1039,6 +1039,7 @@ class Library(QObject, Views, PlayQueue, Playlists):
         return out
 
     def shutdown(self):
+        self.reader_delay.stop()                 # nothing may start reading once Luma is closing
         self.live_timer.stop()
         self.premake_timer.stop()
         self.idle_pump.stop()
