@@ -51,6 +51,10 @@ def connect(path):
         # so a crash in between loses nothing. Older Luma versions ignore the table.
         db.execute("CREATE TABLE IF NOT EXISTS moves(old TEXT PRIMARY KEY, new TEXT NOT NULL, path TEXT NOT NULL)"
                    " WITHOUT ROWID")
+        # Total size per scan, for the Storage panel's growth line (0.12). Added in place, so older Luma versions,
+        # which name their columns, keep reading and writing this table.
+        if "bytes" not in {row[1] for row in db.execute("PRAGMA table_info(scans)")}:
+            db.execute("ALTER TABLE scans ADD COLUMN bytes INTEGER")
         return db
     except BaseException:
         db.close()
@@ -103,9 +107,17 @@ def save(path, files, upserts, removed, summary, full=False, moves=None):
             db.execute("DELETE FROM moves WHERE old = new")
         if summary is None:
             return
-        db.execute("INSERT INTO scans(scanned, seconds, count, folders, errors, added, changed, removed) "
-                   "VALUES (:scanned, :seconds, :count, :folders, :errors, :added, :changed, :removed)", summary)
+        db.execute("INSERT INTO scans(scanned, seconds, count, folders, errors, added, changed, removed, bytes) "
+                   "VALUES (:scanned, :seconds, :count, :folders, :errors, :added, :changed, :removed, :bytes)",
+                   {"bytes": None, **summary})
         db.execute("DELETE FROM scans WHERE id <= (SELECT MAX(id) FROM scans) - 100")
+
+
+def history(path, limit=100):
+    """[(scanned, files, bytes)] of the last scans, oldest first. bytes is None for scans before 0.12."""
+    with closing(connect(path)) as db:
+        rows = db.execute("SELECT scanned, count, bytes FROM scans ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    return rows[::-1]
 
 
 def load_moves(path):

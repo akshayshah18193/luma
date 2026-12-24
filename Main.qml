@@ -581,6 +581,7 @@ ApplicationWindow {
             }
             IconBtn { symbol:"\uE72C"; hint:"Rescan folders  (F5)"; enabled:!scan.busy; onClicked:change("scan") }
             IconBtn { visible:!compact; symbol:"\uE765"; hint:"Keyboard shortcuts  (F1)"; onClicked:keysHelp.open() }
+            IconBtn { objectName:"storageButton"; visible:info.roots.length>0; symbol:"\uEDA2"; hint:"Storage: space, duplicates and health"; onClicked:storage.open() }
             ActionButton { text:"Folders  ·  "+info.roots.length; onClicked:sources.open() }
         }
         RowLayout {
@@ -1186,6 +1187,7 @@ ApplicationWindow {
         return (h < 5 ? "GOOD NIGHT" : h < 12 ? "GOOD MORNING" : h < 18 ? "GOOD AFTERNOON" : "GOOD EVENING")
     }
     SourcesPanel { id: sources }
+    StoragePanel { id: storage }
     NewListPanel { id: newList }
     PlaylistPanel { id: listPanel }
     CoursePanel { id: coursePanel }

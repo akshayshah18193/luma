@@ -14,8 +14,8 @@ Last updated: 2026-12-23. Phase 3 is built on branch `phase-3-durable`; phases 4
 | R | - | Git, GitHub and release pipeline: see RELEASE_PLAN.md | Pipeline live, v0.8.0 published; ruleset not applied yet |
 | 4 | 0.9 | Documents you can find: full-text search and better document viewers | Shipped in v0.10.0 (no separate v0.9.0 release) |
 | 5 | 0.10 | Courses: lessons, progress, bookmarks and notes | Shipped: v0.10.0 (PR #6, with phase 4) |
-| 6 | 0.11 | Polish: picture-in-picture, codec messages, more photo dates, artist pictures | Built on `phase-6-polish` (0.11.0), waiting for its pull request |
-| 7 | 0.12 | Storage insight: duplicates and space, report only | Planned |
+| 6 | 0.11 | Polish: picture-in-picture, codec messages, more photo dates, artist pictures | Shipped: v0.11.0 (PR #7) |
+| 7 | 0.12 | Storage insight: duplicates and space, report only | In progress on `phase-7-storage` |
 | 8 | 1.0 | Stabilize and ship | Planned |
 
 Phases 1 and 2 are covered by `test_upgrade.py`, in the sections headed `# Phase 1` and `# Phase 2`.
@@ -379,6 +379,32 @@ All phase 6 tests pass (`test_upgrade.py` phase 6, `inspect_ui.py`), Build.bat's
 - **Health:** offline sources, unreadable folders, left-out folders and files skipped as unreadable, with counts.
 - **No delete, move or rename actions in this phase.** If the user later wants clean-up, that is a separate phase that follows the Agents.md rules: preview every change, use the Recycle Bin rather than permanent delete, confirm explicitly, keep an operation log, and plan undo.
 - **Tests:** a fixture with exact duplicates, same-size different files and same head different tail; check that hashing work is bounded and that source bytes are unchanged.
+
+### Steps (branch `phase-7-storage`, from main after v0.11.0)
+
+| Step | Status | Notes |
+|---|---|---|
+| 1. Space report | Done | `storage.Report` over `app.files`: totals per source folder (a nested source is its own row, never counted twice; offline sources kept from the last scan), per kind and per type, the 50 largest files, and folder totals added deepest first for the drill-down. 250,000 files take about 450 ms, so the library measures on a thread and keeps the result until the index or the sources change (`storageReport`, `storageReady`, `storageFolder`). index.db's `scans` gains `bytes` in place (`store.history`), drawn as a growth line. `revealFolder` shows only folders inside a source. Storage button beside Folders; `ui/StoragePanel.qml` with Space, Duplicates and Health tabs. Tests: phase 7 (totals, roll-up, nested and drive-root sources, history with the column added to a 0.11 index, source files unchanged) and the UI test (opens, matches the index, drills in and back). |
+| 2. Duplicates | Planned | `dupes.py`: a rebuildable `dup.db` (fid, size, modified, quick hash, full hash) and one worker thread on the text reader's pattern, held by scans, tag reading, document reading and video. Files of 64 KB or more that share a size get a quick hash (size, first and last 64 KB); those still matching get a full SHA-256, read in 1 MB chunks that check the hold between chunks. Files are opened with full sharing (read, write and delete) so hashing never blocks a rename or a move; nothing is ever written to them. Rows follow moved files (rekey) and drop when files are removed. The Duplicates tab lists groups by wasted space, each copy with Show in folder and Copy path, plus a progress line with Pause. |
+| 3. Health | Planned | The scan remembers which folders and files it could not read (paths capped at 200 each) in a `problems` table in index.db, replaced by every full scan. The Health tab lists offline sources, unreadable folders and files, left-out folders, documents that could not be read or were skipped (from text.db), and videos or songs that would not play this session. Every row offers Show in folder and Copy path where the place still exists. |
+| 4. Docs, 0.12.0, Build | Planned | test_upgrade phase 7 and inspect_ui checks; VERSION 0.12.0, CHANGELOG, README.txt, README.md (feature, data table with dup.db, screenshots); Build.bat selftest; outcome below. |
+
+### 7.0 What the code already has (read before planning, 2026-12-24)
+- Every indexed file is a record `[path, section, type, size, modified, first indexed]` in `app.files`, so all of the space report comes from memory with no disk reads.
+- index.db's `scans` table keeps the last 100 scans with counts but no byte totals. `store.connect` drops and recreates tables only when `user_version` changes, so a new column is added with `ALTER TABLE` and the version stays the same.
+- The scan counts unreadable folders and files (`status['errors']`, the `failed` set) but keeps no paths.
+- `textindex.Worker` is a held, cancellable single-thread queue with progress; the hasher copies its shape. text.db marks documents `SKIPPED` or `UNREADABLE`.
+- Python's `open()` on Windows does not share delete access, so a file being hashed could not be renamed meanwhile; `dupes.open_shared` uses `CreateFileW` with all three share flags.
+- `library.reveal(fid)` and `library.copy(text)` exist; folders need a new `revealFolder(path)`, limited to folders inside a source.
+
+### 7.1 Design notes
+- **Read-only, report only:** no button in the Storage panel changes, moves or deletes a file. Show in folder only selects the item in File Explorer.
+- **Duplicate threshold:** files under 64 KB are not compared. They waste little space and would make most of the work.
+- **Speed:** the space report for 250,000 files must take under 300 ms; it runs on a thread when the library is that large, and the panel shows the last result meanwhile. Hashing is held whenever anything the user is doing needs the disk, and wasted space is shown only for groups whose full hashes match.
+- **Damage:** dup.db is rebuildable: a damaged file is set aside and started again, like text.db.
+
+### 7.2 Done when
+All phase 7 tests pass (`test_upgrade.py` phase 7, `inspect_ui.py`), source files are unchanged byte for byte after hashing, Build.bat's selftest passes, the size grows by no more than 2 MB, and this file records the outcome.
 
 ---
 

@@ -14,6 +14,7 @@ import courses as course_rules
 import docread
 import meta as metadata
 import opener
+import storage
 import textindex
 import watch
 import subtitles as subtitle_files
@@ -56,6 +57,8 @@ class Library(QObject, Views, PlayQueue, Playlists):
     previewReady = Signal(str, "QVariantMap")   # fid, what docread.preview found
     _previewDone = Signal(str, object)
     _contentFound = Signal(str, object)      # from the search thread: text, hits
+    storageReady = Signal()                  # the space report was measured again
+    _storageBuilt = Signal(object, object)   # from the storage thread: (files, roots), (report, history)
 
     def __init__(self):
         super().__init__()
@@ -115,6 +118,12 @@ class Library(QObject, Views, PlayQueue, Playlists):
         self.idle_pump = QTimer(self)
         self.idle_pump.setInterval(5000)
         self.idle_pump.timeout.connect(self.pump_idle)
+        # The Storage panel's space report, measured on a thread from the index in memory (no disk reads).
+        self.storage = None
+        self.storage_key = None
+        self.storage_summary = {}
+        self.storage_building = None
+        self._storageBuilt.connect(self.storage_built)
         # Read the text inside documents in the background, for search (text.db).
         self.texts = textindex.TextIndex(app.home / "text.db")
         self.text_reader = textindex.Worker(self.texts, app.checked_path)
@@ -194,6 +203,60 @@ class Library(QObject, Views, PlayQueue, Playlists):
             return ""
         except (KeyError, OSError, ValueError, RuntimeError):
             return "File unavailable. Reconnect the drive and rescan."
+
+    @Slot(str, result=str)
+    def revealFolder(self, path):
+        """Select a folder in File Explorer. Only folders inside a source folder are shown."""
+        key = os.path.normcase(os.path.abspath(path or ""))
+        roots = {os.path.normcase(r) for r in app.state["roots"]}
+        if not path or not app.inside(key, roots) or not os.path.isdir(path):
+            return "Folder unavailable. Reconnect the drive and rescan."
+        import subprocess
+        subprocess.Popen(["explorer.exe", "/select,", os.path.abspath(path)])
+        return ""
+
+    # ------------------------------------------------------------ storage (report only, never changes files)
+
+    @Slot(result="QVariantMap")
+    def storageReport(self):
+        """Where the space goes. ready is False while a newer report is measured; the last one is returned
+        meanwhile and storageReady fires when the new one is in."""
+        key = (app.files, tuple(app.state["roots"]))
+        if self.storage is not None and self.storage_key == key:
+            return dict(self.storage_summary, ready=True)
+        if self.storage_building != key:
+            self.storage_building = key
+            files, roots = key
+            online = {r: os.path.isdir(r) for r in roots}
+
+            def measure():
+                try:
+                    import store
+                    history = store.history(app.index_path)
+                except Exception:
+                    history = []
+                try:
+                    report = storage.Report(files, roots, online)
+                except Exception:
+                    report = None
+                self._storageBuilt.emit(key, (report, history))
+            threading.Thread(target=measure, name="storage", daemon=True).start()
+        return dict(self.storage_summary, ready=False)
+
+    def storage_built(self, key, result):
+        report, history = result
+        if self.storage_building == key:
+            self.storage_building = None
+        if report is None:
+            return
+        self.storage, self.storage_key = report, key
+        self.storage_summary = report.summary(history)
+        self.storageReady.emit()
+
+    @Slot(str, result="QVariantMap")
+    def storageFolder(self, path):
+        """A folder's subfolders and files, largest first, from the last report."""
+        return (self.storage.folder(path) if self.storage else None) or {}
 
     # ------------------------------------------------------------ courses (user choices)
 

@@ -567,6 +567,30 @@ w.reload()
 w.resize(690,580)
 w.go(1)
 grab("narrow")
+# Storage: the space report opens from the toolbar, matches the index, drills into a source and comes back.
+plain=lambda v: v.toVariant() if hasattr(v,"toVariant") else v
+assert w.findChild(QObject,"storageButton").property("visible")
+storage_panel=w.findChild(QObject,"storagePanel")
+storage_panel.open()
+wait_until(lambda: (plain(storage_panel.property("report")) or {}).get("ready"), 10)
+report=plain(storage_panel.property("report"))
+assert report["files"]==len(app.files) and report["bytes"]==sum(r[3] for r in app.files.values()), report["files"]
+assert any(r["path"]==str(root) and r["files"]>0 for r in report["roots"]), report["roots"]
+assert report["largest"] and report["kinds"]
+grab("storage")
+storage_panel.openFolder(str(root))
+QTest.qWait(300)
+folder=plain(storage_panel.property("folder"))
+assert folder["path"]==str(root) and folder["entries"] and folder["parent"]=="", folder.get("path")
+assert w.findChild(QObject,"folderEntries").property("count")==len(folder["entries"])
+sub=next((e for e in folder["entries"] if e["kind"]=="folder"), None)
+if sub:
+    storage_panel.openFolder(sub["path"])
+    QTest.qWait(200)
+    assert plain(storage_panel.property("folder"))["parent"]==str(root)
+assert lib.revealFolder("C:\\Windows"), "folders outside the sources are not shown"
+storage_panel.close()
+QTest.qWait(200)
 w.findChild(QObject,"sources").open()
 QTest.qWait(300)
 assert w.findChild(QObject,"leaveOut").property("visible")

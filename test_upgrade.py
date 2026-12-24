@@ -1741,6 +1741,85 @@ def check_photo_dates():
           " meta.db 2 to 3")
 
 
+# Phase 7 (0.12): storage insight, report only
+
+def phase_7():
+    """Storage insight: the space report, scan sizes over time; nothing is changed on disk."""
+    check_space_report()
+
+
+def check_space_report():
+    """Totals per source, kind and type match the index; folders add up from the deepest; a nested source is
+    counted once; the drill-down lists the largest first; an index from 0.11 gains the bytes column in place."""
+    import sqlite3
+    import storage
+    import store
+    base = use_profile("Phase7 space")
+    root, nested, other = base / "Library", base / "Library" / "Lessons", base / "Other"
+    sizes = {root / "a" / "b" / "deep.mp4": 5000, root / "a" / "song.mp3": 300, root / "top.pdf": 70,
+             root / "a" / "b" / "c" / "photo.jpg": 900, nested / "lesson.mp4": 4000, other / "notes.txt": 11}
+    for path, size in sizes.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\0" * size)
+    before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in sizes}
+    # An index written by 0.11: scans has no bytes column. It is added in place and old rows stay.
+    app.state["roots"] = [str(root), str(nested), str(other)]
+    app.scan(app.state["roots"])
+    with sqlite3.connect(app.index_path) as db:
+        db.execute("create table old_scans as select scanned, seconds, count, folders, errors, added, changed, removed"
+                   " from scans")
+        db.execute("drop table scans")
+        db.execute("create table scans(id INTEGER PRIMARY KEY, scanned INTEGER NOT NULL, seconds REAL NOT NULL,"
+                   " count INTEGER NOT NULL, folders INTEGER NOT NULL, errors INTEGER NOT NULL, added INTEGER NOT NULL,"
+                   " changed INTEGER NOT NULL, removed INTEGER NOT NULL)")
+        db.execute("insert into scans(scanned, seconds, count, folders, errors, added, changed, removed)"
+                   " select scanned - 86400, seconds, count, folders, errors, added, changed, removed from old_scans")
+        db.execute("drop table old_scans")
+    db.close()
+    (root / "a" / "extra.mp4").write_bytes(b"\0" * 1000)
+    app.scan(app.state["roots"])
+    history = store.history(app.index_path)
+    assert len(history) == 2 and history[0][2] is None and history[1][2] == sum(sizes.values()) + 1000, history
+    assert history[0][0] < history[1][0], "oldest first"
+    report = storage.Report(app.files, app.state["roots"], {r: True for r in app.state["roots"]})
+    assert report.total == sum(sizes.values()) + 1000 and report.count == len(sizes) + 1
+    roots = {r["path"]: (r["bytes"], r["files"]) for r in report.root_rows()}
+    assert roots[str(root)] == (5000 + 300 + 70 + 900 + 1000, 5), roots       # Lessons is its own source
+    assert roots[str(nested)] == (4000, 1) and roots[str(other)] == (11, 1), roots
+    kinds = {k["name"]: k["bytes"] for k in report.kinds}
+    assert kinds["Videos"] == 10000 and kinds["Pictures"] == 900 and kinds["Music"] == 300, kinds
+    assert report.types[0]["name"] == "mp4" and report.types[0]["files"] == 3
+    top = report.folder(str(root))
+    assert [e["name"] for e in top["entries"]] == ["a", "top.pdf"] and top["parent"] == "", top
+    assert top["entries"][0]["bytes"] == 5000 + 300 + 900 + 1000 and top["entries"][0]["files"] == 4
+    a = report.folder(top["entries"][0]["path"])
+    assert [e["name"] for e in a["entries"]] == ["b", "extra.mp4", "song.mp3"] and a["parent"] == str(root), a
+    assert report.folder(str(root / "a" / "b"))["bytes"] == 5900
+    assert report.folder(str(base / "nowhere")) is None
+    assert [f["bytes"] for f in report.summary()["largest"][:2]] == [5000, 4000]
+    # A file directly in a drive root, and an offline source kept from the last scan.
+    drive = storage.Report({"x": ["Z:\\movie.mkv", "Videos", "mkv", 42, 0, 0]}, ["Z:\\"], {})
+    assert drive.root_rows() == [{"path": "Z:\\", "bytes": 42, "files": 1, "online": False}]
+    assert drive.folder("Z:\\")["entries"][0]["name"] == "movie.mkv"
+    for p in ["D:\\a\\b.txt", "D:\\b.txt", "D:\\", "\\\\srv\\share\\x\\y.txt", "C:/x/y"]:
+        assert storage.parent(p) == os.path.dirname(p), p
+    # The library measures on a thread and keeps the result until the index or the sources change.
+    lib = Library()
+    lib.refresh()
+    first = lib.storageReport()
+    assert first["ready"] is False
+    wait(lambda: lib.storageReport()["ready"], "space report")
+    ready = lib.storageReport()
+    assert ready["bytes"] == report.total and len(ready["history"]) == 2 and ready["roots"][0]["online"]
+    assert lib.storageFolder(str(root))["files"] == 5 and lib.storageFolder(str(base / "nowhere")) == {}
+    assert lib.revealFolder(str(base)), "a folder outside the sources is not shown"
+    assert lib.revealFolder(str(root / "missing")), "a missing folder is not shown"
+    lib.shutdown()
+    assert {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in sizes} == before, "source files unchanged"
+    print("Phase 7 space report OK: totals per source, kind and type, folder roll-up, nested and drive-root sources,"
+          " growth history with the bytes column added in place")
+
+
 PHASES = {name[6:]: fn for name, fn in globals().items() if name.startswith("phase_") and callable(fn)}
 
 

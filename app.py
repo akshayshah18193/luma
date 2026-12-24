@@ -310,7 +310,8 @@ def scan(roots, resume=None):
                 files = found
                 delta = None
             summary = dict(scanned=now, seconds=round(time.perf_counter() - started, 3), count=status['count'],
-                           folders=status['folders'], errors=status['errors'], **counts)
+                           folders=status['folders'], errors=status['errors'],
+                           bytes=sum(record[3] for record in files.values()), **counts)
             status.update(summary)
             persist(upserts, removed, summary, found_moves)
         drop_scan_state()
