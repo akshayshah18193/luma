@@ -939,7 +939,7 @@ class Library(QObject, Views, PlayQueue, Playlists):
         self.course_epoch = getattr(self, "course_epoch", 0) + 1       # labels and folders decide courses
         try:
             if action == "stop":
-                app.stop.set()
+                app.cancel()
                 return ""
             if action in ("pause", "resume"):
                 app.set_paused(action == "pause")

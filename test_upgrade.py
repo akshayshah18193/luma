@@ -1507,6 +1507,81 @@ def phase_6():
     check_ass_subtitles()
     check_artist_pictures()
     check_unplayable()
+    check_paused_scan()
+
+
+def check_paused_scan():
+    """Pausing saves the scan; closing Luma keeps it; the next start waits, paused, and Resume finishes it.
+    Cancel, a changed folder list or a damaged file discards it."""
+    import json
+    import threading
+    root = use_profile("Phase6 scan") / "Library"
+    for a in range(12):
+        for b in range(3):
+            folder = root / f"Folder {a:02}" / f"Sub {b}"
+            folder.mkdir(parents=True)
+            for c in range(4):
+                (folder / f"clip {c}.mp4").write_bytes(b"x" * (c + 1))
+    total = 12 * 3 * 4
+    app.state["roots"] = [str(root)]
+    state_file = app.home / "scan.json"
+    real_scandir, listed = os.scandir, []
+
+    def slow_scandir(path):                       # pause once a few folders have been listed
+        listed.append(path)
+        if len(listed) == 6:
+            app.set_paused(True)
+        return real_scandir(path)
+
+    def run_until_paused():
+        listed.clear()
+        os.scandir = slow_scandir
+        try:
+            app.start()
+            wait(lambda: state_file.exists() and app.status["paused"], "paused scan saved", 10)
+        finally:
+            os.scandir = real_scandir
+
+    def close_luma():                             # what quitting does: stop the thread, keep the file
+        app.stop.set()
+        wait(lambda: not app.status["busy"], "scan thread to end", 10)
+        app.stop.clear()
+
+    run_until_paused()
+    saved = json.loads(state_file.read_text("utf8"))
+    assert saved["roots"] == [str(root)] and saved["pending"] and 0 < len(saved["found"]) < total, len(saved["found"])
+    close_luma()
+    assert state_file.exists(), "closing Luma keeps a paused scan"
+    app.files = {}
+    app.start()                                   # the next launch
+    assert app.status["busy"] and app.status["paused"] and app.status["restored"]
+    assert app.status["count"] == len(saved["found"])
+    time.sleep(0.5)
+    assert app.status["busy"] and app.status["paused"], "it waits for Resume"
+    app.set_paused(False)
+    assert not state_file.exists()
+    wait(lambda: not app.status["busy"], "resumed scan", 20)
+    assert len(app.files) == total and not app.status.get("restored"), len(app.files)
+    assert not state_file.exists()
+
+    # Cancel forgets it; a changed folder list or a damaged file means a normal scan.
+    run_until_paused()
+    app.cancel()
+    wait(lambda: not app.status["busy"], "cancelled scan", 10)
+    app.stop.clear()
+    assert not state_file.exists()
+    run_until_paused()
+    close_luma()
+    app.state["roots"] = [str(root), str(root.parent)]
+    assert app.load_scan_state() is None and not state_file.exists()
+    app.state["roots"] = [str(root)]
+    state_file.write_text("{not json", encoding="utf8")
+    app.start()
+    assert not app.status["paused"] and not state_file.exists()
+    wait(lambda: not app.status["busy"], "normal scan", 20)
+    assert len(app.files) == total
+    print("Phase 6 paused scan OK: saved on pause, kept when closing, resumed on the next start; Cancel, folder"
+          " changes and damaged files discard it")
 
 
 def check_unplayable():

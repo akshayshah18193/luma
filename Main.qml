@@ -585,7 +585,7 @@ ApplicationWindow {
         }
         RowLayout {
             visible:scan.busy || !!scan.message || !!scan.errors
-            Caption { objectName:"scanLine"; Layout.fillWidth:true; text:scan.busy?(scan.paused?"Paused":"Scanning")+"   ·   "+scan.count+" files   /   "+(scan.folders||0)+" folders":(scan.message||"")+(scan.errors?"  "+scan.errors+" inaccessible entries or offline folders":"") }
+            Caption { objectName:"scanLine"; Layout.fillWidth:true; text:scan.busy?(scan.paused?(scan.restored?"Paused since last time":"Paused"):"Scanning")+"   ·   "+scan.count+" files   /   "+(scan.folders||0)+" folders":(scan.message||"")+(scan.errors?"  "+scan.errors+" inaccessible entries or offline folders":"") }
             ActionButton { objectName:"pauseScan"; visible:scan.busy; text:scan.paused?"Resume":"Pause"; onClicked:change(scan.paused?"resume":"pause") }
             ActionButton { visible:scan.busy; text:"Cancel"; onClicked:change("stop") }
         }

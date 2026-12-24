@@ -980,7 +980,7 @@ class Reader:
                 return album_key(tags.get("album") or os.path.basename(folder), tags.get("albumartist", ""), folder)
 
             found, art = read(path, ext, size, lambda tags: key_for(tags) not in has_art) if path else ({}, None)
-            record = dict(fid=fid, size=size, modified=modified, **found)
+            record = dict(fid=fid, size=size, modified=modified, version=SCHEMA, **found)
             if ext in PHOTO_EXT or ext in ("png", "webp", "heic", "heif", "gif", "bmp"):
                 record["taken"] = found.get("taken") or name_time(title) or 0.0
             if ext in TAG_EXT or ext in ("wav", "wma", "aiff"):
