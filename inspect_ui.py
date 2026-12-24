@@ -198,6 +198,18 @@ w.setProperty("queueRestored",False)
 w.restoreQueue()
 wait_until(lambda: audio.property("position")>=1400)
 assert w.property("song").toVariant()["fid"] and not audio.property("playing")
+# Sleep timer: a short timer fades, pauses and switches itself off; End of track and Off are kept as state.
+assert w.findChild(QObject,"sleepButton").property("visible")
+w.setSleep(-1)
+assert w.property("sleepAtEnd") and not w.property("sleepUntil")
+w.setSleep(0.002)                                  # about 120 ms
+assert w.property("sleepUntil")>0 and not w.property("sleepAtEnd") and w.property("sleepFade")<1
+wait_until(lambda: not w.property("sleepUntil"), 5)
+assert w.property("sleepFade")==1 and not audio.property("playing") and w.property("sleepLeft")==0
+w.setSleep(30)
+assert 29*60000<w.property("sleepLeft")<=30*60000 and w.property("sleepFade")==1
+w.setSleep(0)
+assert not w.property("sleepUntil") and not w.property("sleepAtEnd")
 w.closeAudio()
 eq=w.findChild(QObject,"eq")
 eq.open()

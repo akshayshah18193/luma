@@ -47,7 +47,34 @@ ApplicationWindow {
     property real volume: 0.8
     property bool silent: false
     readonly property real effectiveVolume: silent ? 0 : volume * volume
-    onEffectiveVolumeChanged: library.setVolume(effectiveVolume)
+    readonly property real musicVolume: effectiveVolume * sleepFade      // the sleep timer fades music only
+    onMusicVolumeChanged: library.setVolume(musicVolume)
+    // Sleep timer for music: after some minutes, or at the end of the current track, music fades and pauses.
+    property real sleepUntil: 0          // Date.now() ms, 0 when off
+    property bool sleepAtEnd: false
+    property real sleepFade: 1
+    property int sleepLeft: 0
+    function setSleep(minutes) {
+        sleepAtEnd = minutes < 0
+        sleepUntil = minutes > 0 ? Date.now() + minutes * 60000 : 0
+        sleepFade = 1
+        sleepTick()
+        notice(minutes > 0 ? "Music pauses in " + durationText(minutes * 60000) + "."
+               : minutes < 0 ? "Music pauses at the end of this track." : "Sleep timer off.")
+    }
+    function sleepTick() {
+        if (!sleepUntil) { sleepLeft = 0; return }
+        let left = sleepUntil - Date.now()
+        sleepLeft = Math.max(0, left)
+        sleepFade = left < 5000 ? Math.max(0, left / 5000) : 1
+        if (left <= 0) sleepDone()
+    }
+    function sleepDone() {
+        audio.pause()
+        sleepUntil = 0; sleepAtEnd = false; sleepLeft = 0; sleepFade = 1
+        notice("Sleep timer: music paused.")
+    }
+    Timer { id: sleepTimer; interval: sleepLeft > 0 && sleepLeft < 6000 ? 200 : 1000; repeat: true; running: sleepUntil > 0; onTriggered: sleepTick() }
     property bool theater: false
     property int restoreVisibility: Window.Windowed
     readonly property bool typing: search.activeFocus || sources.typing || newList.typing || listPanel.typing || coursePanel.typing || viewer.marks.typing
@@ -70,7 +97,7 @@ ApplicationWindow {
     function applyAudio() {
         gains = (gains || []).length === 5 ? gains.map(g => Math.max(-9, Math.min(9, Math.round(Number(g) || 0)))) : [0,0,0,0,0]
         library.tune(gains)
-        library.setVolume(effectiveVolume)
+        library.setVolume(musicVolume)
     }
     function sizeText(bytes) {
         if (bytes === undefined || bytes === null) return ""
@@ -1182,7 +1209,7 @@ ApplicationWindow {
     MediaPlayer {
         id:audio; objectName:"audio"
         onMediaStatusChanged:{
-            if (mediaStatus===MediaPlayer.EndOfMedia) nextTrack(true)
+            if (mediaStatus===MediaPlayer.EndOfMedia) { if (sleepAtEnd) sleepDone(); else nextTrack(true) }
             else if ((mediaStatus===MediaPlayer.LoadedMedia || mediaStatus===MediaPlayer.BufferedMedia) && pendingAudioSeek>0 && seekable) {
                 position=pendingAudioSeek; pendingAudioSeek=0
             }
