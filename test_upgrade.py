@@ -1747,6 +1747,63 @@ def phase_7():
     """Storage insight: the space report, scan sizes over time; nothing is changed on disk."""
     check_space_report()
     check_duplicates()
+    check_health()
+
+
+def check_health():
+    """The scan keeps the paths it could not read (capped), the next full scan replaces them, and the Health
+    report adds offline sources, left-out folders, unreadable documents and files that would not play."""
+    import store
+    import textindex
+    base = use_profile("Phase7 health")
+    root, gone = base / "Library", base / "Unplugged"
+    for name in ("Open/a.mp4", "Locked/b.mp4", "Locked/inner/c.mp4", "Docs/broken.pdf", "Docs/fine.txt", "Skip/x.mp4"):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(b"%PDF-1.7 broken" if name.endswith(".pdf") else b"data")
+    gone.mkdir()
+    (gone / "kept.mp4").write_bytes(b"x")
+    app.state["roots"] = [str(root), str(gone)]
+    app.scan(app.state["roots"])                                   # both sources seen once
+    locked = str(root / "Locked")
+    real_scandir = os.scandir
+
+    def refusing(path):                                            # Locked cannot be listed
+        if os.path.normcase(str(path)) == os.path.normcase(locked):
+            raise PermissionError(13, "Access is denied", str(path))
+        return real_scandir(path)
+    os.scandir = refusing
+    try:
+        os.rename(gone, base / "Unplugged later")                  # the drive goes away
+        app.state["exclude"] = [str(root / "Skip")]
+        app.scan(app.state["roots"])
+    finally:
+        os.scandir = real_scandir
+    assert store.load_problems(app.index_path) == {"folders": [locked], "files": []}
+    assert app.status["errors"] >= 1
+    lib = Library()
+    lib.refresh()
+    fids = {os.path.basename(r[0]): f for f, r in app.files.items()}
+    assert "c.mp4" in fids, "files under an unreadable folder are kept from the earlier scan"
+    lib.texts.store(lib.texts.db, fids["broken.pdf"], 15, 0, textindex.UNREADABLE)
+    lib.unplayable.add(fids["a.mp4"])
+    h = lib.healthReport()
+    assert [o["path"] for o in h["offline"]] == [str(gone)] and h["offline"][0]["files"] == 1, h["offline"]
+    assert h["folders"] == [{"path": locked, "exists": True}] and h["files"] == []
+    assert [d["name"] for d in h["documents"]] == ["broken.pdf"] and h["documents"][0]["reason"] == "Could not be read"
+    assert [u["name"] for u in h["unplayable"]] == ["a.mp4"]
+    assert h["excluded"] == [str(root / "Skip")] and h["issues"] == 4, h["issues"]
+    assert not lib.revealPlace(str(base / "elsewhere")) == "", "places outside the sources are not shown"
+    lib.shutdown()
+    # The cap holds, and a clean full scan replaces the list.
+    app.problems["folders"] = []
+    for i in range(app.PROBLEM_CAP + 5):
+        app.note_problem("folders", f"X:\\f{i}")
+    assert len(app.problems["folders"]) == app.PROBLEM_CAP
+    os.rename(base / "Unplugged later", gone)
+    app.scan(app.state["roots"])
+    assert store.load_problems(app.index_path) == {"folders": [], "files": []}
+    print("Phase 7 health OK: unreadable folders kept with their files, offline sources, left-out folders,"
+          " unreadable documents, files that would not play, the cap, and a clean scan clears the list")
 
 
 def check_duplicates():

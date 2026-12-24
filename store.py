@@ -55,6 +55,8 @@ def connect(path):
         # which name their columns, keep reading and writing this table.
         if "bytes" not in {row[1] for row in db.execute("PRAGMA table_info(scans)")}:
             db.execute("ALTER TABLE scans ADD COLUMN bytes INTEGER")
+        # Folders and files the last full scan could not read (0.12), for the Health tab.
+        db.execute("CREATE TABLE IF NOT EXISTS problems(kind TEXT NOT NULL, path TEXT NOT NULL)")
         return db
     except BaseException:
         db.close()
@@ -118,6 +120,23 @@ def history(path, limit=100):
     with closing(connect(path)) as db:
         rows = db.execute("SELECT scanned, count, bytes FROM scans ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
     return rows[::-1]
+
+
+def save_problems(path, problems):
+    """Replace the list of places the last full scan could not read: {'folders': [...], 'files': [...]}."""
+    with closing(connect(path)) as db, db:
+        db.execute("DELETE FROM problems")
+        db.executemany("INSERT INTO problems VALUES (?, ?)",
+                       ((kind, p) for kind in ("folders", "files") for p in problems.get(kind, ())))
+
+
+def load_problems(path):
+    out = {"folders": [], "files": []}
+    with closing(connect(path)) as db:
+        for kind, p in db.execute("SELECT kind, path FROM problems ORDER BY rowid"):
+            if kind in out:
+                out[kind].append(p)
+    return out
 
 
 def load_moves(path):

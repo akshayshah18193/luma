@@ -612,6 +612,14 @@ assert {c["name"] for c in dup["groups"][0]["copies"]}=={"twin a.bin","twin b.bi
 assert w.findChild(QObject,"dupGroups").property("count")==1
 grab("duplicates")
 assert (copies/"twin a.bin").read_bytes()==twin
+storage_panel.setProperty("tab","health")
+QTest.qWait(300)
+health=plain(storage_panel.property("health"))
+expected=lib.healthReport()
+assert health["issues"]==expected["issues"], (health["issues"], expected["issues"])
+summary=w.findChild(QObject,"healthSummary").property("text")
+assert (str(expected["issues"]) in summary) if expected["issues"] else summary.startswith("Everything"), summary
+grab("health")
 storage_panel.close()
 shutil.rmtree(copies)
 assert not lib.change("scan")

@@ -294,6 +294,57 @@ class Library(QObject, Views, PlayQueue, Playlists):
             self.dup_cache = (files, version, result)
         return dict(self.dup_cache[2], status=self.dupStatus(), minimum=dupes.MIN_SIZE)
 
+    @Slot(result="QVariantMap")
+    def healthReport(self):
+        """What Luma could not reach or read: offline sources, unreadable folders and files from the last full
+        scan, left-out folders, documents it could not read for search, and files that would not play."""
+        files = app.files
+        roots = app.state["roots"]
+        offline = [{"path": r, "files": self.per_root.get(r, 0)} for r in roots if not os.path.isdir(r)]
+        try:
+            import store
+            places = store.load_problems(app.index_path)
+        except Exception:
+            places = {"folders": [], "files": []}
+        if app.status.get("busy"):
+            places = {"folders": list(app.problems["folders"]), "files": list(app.problems["files"])}
+        docs = []
+        if self.texts.db:
+            with self.texts.lock:
+                try:
+                    rows = self.texts.db.execute("select fid, state from docs where state in (?, ?)",
+                                                 (textindex.UNREADABLE, textindex.SKIPPED)).fetchall()
+                except Exception:
+                    rows = []
+            for fid, state in rows:
+                record = files.get(fid)
+                if record:
+                    docs.append({"fid": fid, "path": record[0], "name": os.path.basename(record[0]),
+                                 "reason": "Could not be read" if state == textindex.UNREADABLE
+                                 else "Too large or protected, so not searchable"})
+            docs.sort(key=lambda d: d["path"].casefold())
+        unplayable = sorted(({"fid": f, "path": files[f][0], "name": os.path.basename(files[f][0])}
+                             for f in self.unplayable if f in files), key=lambda d: d["path"].casefold())
+        excluded = list(app.state.get("exclude", []))
+        return {"offline": offline,
+                "folders": [{"path": p, "exists": os.path.isdir(p)} for p in places["folders"]],
+                "files": [{"path": p, "exists": os.path.isfile(p)} for p in places["files"]],
+                "errors": app.status.get("errors", 0), "cap": app.PROBLEM_CAP,
+                "excluded": excluded, "documents": docs[:app.PROBLEM_CAP], "documentCount": len(docs),
+                "unplayable": unplayable,
+                "issues": len(offline) + len(places["folders"]) + len(places["files"]) + len(docs) + len(unplayable)}
+
+    @Slot(str, result=str)
+    def revealPlace(self, path):
+        """Select an unreadable file or folder in File Explorer when it lies inside a source folder."""
+        target = os.path.abspath(path or "")
+        roots = {os.path.normcase(r) for r in app.state["roots"]}
+        if not path or not app.inside(os.path.normcase(target), roots) or not os.path.exists(target):
+            return "Unavailable. Reconnect the drive and rescan."
+        import subprocess
+        subprocess.Popen(["explorer.exe", "/select,", target])
+        return ""
+
     @Slot(str, result="QVariantMap")
     def storageFolder(self, path):
         """A folder's subfolders and files, largest first, from the last report."""

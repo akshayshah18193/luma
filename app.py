@@ -27,6 +27,8 @@ pause=threading.Event()      # set while a scan is paused
 publish=threading.Lock()     # one writer of files and index.db at a time: full scans and live updates
 delta=None                   # (before, after, upserts, removed) of the last live update, for incremental views
 moves={}                     # {old fid: (new fid, old path)} found by scans, waiting for user data to follow
+PROBLEM_CAP=200
+problems={'folders': [], 'files': []}   # places the running full scan could not read, at most PROBLEM_CAP of each
 index_path=home/'index.db'
 index_mode='pending'  # pending, synced, rewrite (last save failed) or off (newer schema)
 
@@ -174,6 +176,13 @@ def entry_record(path, name, info):
     return [path, cat, ext, info.st_size, int(info.st_mtime)]
 
 
+def note_problem(kind, path):
+    """Remember a folder or file the scan could not read, for the Storage panel's Health tab."""
+    listed = problems[kind]
+    if len(listed) < PROBLEM_CAP:
+        listed.append(path)
+
+
 def walk(top, found, seen, failed, skip, counting, pending=None):
     """Add every file under top (or under the folders in pending) to found, one directory listing at a time.
     False when cancelled."""
@@ -211,11 +220,13 @@ def walk(top, found, seen, failed, skip, counting, pending=None):
                     except OSError:
                         if counting:
                             status['errors'] += 1
+                            note_problem('files', entry.path)
         except FileNotFoundError:
             pass                       # removed while listing: its old records are dropped, not kept
         except OSError:
             if counting:
                 status['errors'] += 1
+                note_problem('folders', directory)
             failed.add(key)
     return True
 
@@ -285,6 +296,7 @@ def scan(roots, resume=None):
     else:
         seen, found, failed, pending = set(), {}, set(), []
         status.update(count=0, errors=0, message='', folders=0, seconds=0)
+        problems['folders'], problems['files'] = [], []
     try:
         if not resume:
             for root in reversed(roots):                 # the stack lists the first folder first
@@ -314,6 +326,12 @@ def scan(roots, resume=None):
                            bytes=sum(record[3] for record in files.values()), **counts)
             status.update(summary)
             persist(upserts, removed, summary, found_moves)
+            if index_mode == 'synced':
+                import store
+                try:
+                    store.save_problems(index_path, problems)
+                except Exception:
+                    pass              # the Health tab then shows the previous scan's list
         drop_scan_state()
     except Exception:
         status['message'] = 'Scan failed. Previous index retained.'

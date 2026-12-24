@@ -18,14 +18,16 @@ Panel {
     property int dupVersion:-1
     function load() { report=library.storageReport() }
     function loadDupes() { dup=library.duplicates(); dupVersion=dup.status.version }
-    onTabChanged:if (tab==="duplicates") loadDupes()
+    property var health:({})
+    onTabChanged:{ if (tab==="duplicates") loadDupes(); if (tab==="health") health=library.healthReport() }
+    function showPlace(path) { let e=library.revealPlace(path); if (e) notice(e) }
     function openFolder(path) { folder=library.storageFolder(path) }
     function maxBytes(rows) { let m=1; for (let r of rows||[]) m=Math.max(m,r.bytes); return m }
     function plural(n, word) { return n+" "+word+(n===1?"":"s") }
     function showFolder(path) { let e=library.revealFolder(path); if (e) notice(e) }
     function showFile(fid) { let e=library.reveal(fid); if (e) notice(e) }
     function copyPath(path) { library.copy(path); notice("Path copied") }
-    onOpened:{ folder={}; load(); if (tab==="duplicates") loadDupes() }
+    onOpened:{ folder={}; load(); if (tab==="duplicates") loadDupes(); if (tab==="health") health=library.healthReport() }
     Connections {
         target:library
         function onDupesProgress(info) {
@@ -65,6 +67,8 @@ Panel {
             RowLayout { id:actionRow; spacing:2; Layout.fillWidth:false }
         }
     }
+
+    component Heading: Caption { color:mint; font.pixelSize:11; font.letterSpacing:1.4; font.weight:700; Layout.topMargin:6 }
 
     contentItem:ColumnLayout {
         spacing:10
@@ -244,10 +248,68 @@ Panel {
             Caption { visible:(storagePanel.dup.more||0)>0; text:"and "+storagePanel.plural(storagePanel.dup.more||0,"smaller group") }
         }
 
-        // ---------------------------------------------------------------- Health (step 3)
-        Caption {
-            visible:storagePanel.tab==="health"; Layout.fillWidth:true; Layout.preferredHeight:win.height*0.3
-            text:"Coming in this release."
+        // ---------------------------------------------------------------- Health
+        ScrollView {
+            id:healthView; objectName:"healthView"
+            visible:storagePanel.tab==="health"
+            Layout.fillWidth:true; Layout.preferredHeight:win.height*0.62; clip:true
+            contentWidth:availableWidth
+            ColumnLayout {
+                width:healthView.availableWidth; spacing:4
+                readonly property var h:storagePanel.health
+                Caption {
+                    objectName:"healthSummary"; Layout.fillWidth:true; wrapMode:Text.Wrap
+                    color:"white"; font.pixelSize:17
+                    text:parent.h.issues?storagePanel.plural(parent.h.issues,"thing")+" to look at":"Everything in your folders could be reached and read."
+                }
+                Heading { visible:(parent.h.offline||[]).length>0; text:"OFFLINE SOURCE FOLDERS" }
+                Repeater {
+                    model:parent.h.offline||[]
+                    SizeRow { Layout.fillWidth:true; glyph:"\uE7BA"; label:modelData.path; bytes:-1
+                              detail:storagePanel.plural(modelData.files,"item")+" kept from the last scan. Reconnect the drive and rescan."
+                              actions:[ IconBtn { symbol:"\uE8C8"; hint:"Copy path"; onClicked:storagePanel.copyPath(modelData.path) } ] }
+                }
+                Heading { visible:(parent.h.folders||[]).length>0; text:"FOLDERS LUMA COULD NOT OPEN" }
+                Repeater {
+                    model:parent.h.folders||[]
+                    SizeRow { objectName:"badFolder"; Layout.fillWidth:true; glyph:"\uE8B7"; label:modelData.path; bytes:-1
+                              detail:modelData.exists?"Access denied or in use. Files already indexed below it are kept.":"No longer there"
+                              actions:[ IconBtn { symbol:"\uE838"; hint:"Show in folder"; enabled:modelData.exists; onClicked:storagePanel.showPlace(modelData.path) },
+                                        IconBtn { symbol:"\uE8C8"; hint:"Copy path"; onClicked:storagePanel.copyPath(modelData.path) } ] }
+                }
+                Heading { visible:(parent.h.files||[]).length>0; text:"FILES LUMA COULD NOT READ" }
+                Repeater {
+                    model:parent.h.files||[]
+                    SizeRow { Layout.fillWidth:true; glyph:"\uE8A5"; label:modelData.path; bytes:-1; detail:modelData.exists?"":"No longer there"
+                              actions:[ IconBtn { symbol:"\uE838"; hint:"Show in folder"; enabled:modelData.exists; onClicked:storagePanel.showPlace(modelData.path) },
+                                        IconBtn { symbol:"\uE8C8"; hint:"Copy path"; onClicked:storagePanel.copyPath(modelData.path) } ] }
+                }
+                Caption {
+                    visible:(parent.h.errors||0)>(parent.h.folders||[]).length+(parent.h.files||[]).length && ((parent.h.folders||[]).length>=(parent.h.cap||200) || (parent.h.files||[]).length>=(parent.h.cap||200))
+                    text:"Showing the first "+(parent.h.cap||200)+" of each. The last scan met "+(parent.h.errors||0)+" in all."
+                }
+                Heading { visible:(parent.h.documents||[]).length>0; text:"DOCUMENTS NOT SEARCHABLE" }
+                Repeater {
+                    model:parent.h.documents||[]
+                    SizeRow { objectName:"badDocument"; Layout.fillWidth:true; glyph:"\uE8A5"; label:modelData.name; bytes:-1; detail:modelData.reason+"   \u00b7   "+modelData.path
+                              actions:[ IconBtn { symbol:"\uE838"; hint:"Show in folder"; onClicked:storagePanel.showFile(modelData.fid) },
+                                        IconBtn { symbol:"\uE8C8"; hint:"Copy path"; onClicked:storagePanel.copyPath(modelData.path) } ] }
+                }
+                Caption { visible:(parent.h.documentCount||0)>(parent.h.documents||[]).length; text:"and "+((parent.h.documentCount||0)-(parent.h.documents||[]).length)+" more" }
+                Heading { visible:(parent.h.unplayable||[]).length>0; text:"WOULD NOT PLAY (SINCE LUMA STARTED)" }
+                Repeater {
+                    model:parent.h.unplayable||[]
+                    SizeRow { Layout.fillWidth:true; glyph:"\uE8B2"; label:modelData.name; detail:modelData.path; bytes:-1
+                              actions:[ IconBtn { symbol:"\uE838"; hint:"Show in folder"; onClicked:storagePanel.showFile(modelData.fid) },
+                                        IconBtn { symbol:"\uE8C8"; hint:"Copy path"; onClicked:storagePanel.copyPath(modelData.path) } ] }
+                }
+                Heading { visible:(parent.h.excluded||[]).length>0; text:"LEFT OUT ON PURPOSE" }
+                Repeater {
+                    model:parent.h.excluded||[]
+                    SizeRow { Layout.fillWidth:true; glyph:"\uE8B7"; label:modelData; detail:"Not indexed. Include it again from Folders."; bytes:-1
+                              actions:[ IconBtn { symbol:"\uE8C8"; hint:"Copy path"; onClicked:storagePanel.copyPath(modelData) } ] }
+                }
+            }
         }
 
         RowLayout {
