@@ -24,7 +24,6 @@ class Report:
 
     def __init__(self, records, roots, online):
         self.roots = list(roots)
-        keys = {os.path.normcase(r): r for r in self.roots}
         direct = {}                                    # folder -> [bytes, files] of files directly inside
         listing = {}                                   # folder -> [(size, fid, path)] of files directly inside
         groups = {}                                    # (category, ext) -> [bytes, files]
