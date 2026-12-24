@@ -14,14 +14,26 @@ Panel {
     property string tab:"space"
     property var report:({})
     property var folder:({})          // the folder being browsed, or {} for the overview
+    property var dup:({groups:[], status:{}})
+    property int dupVersion:-1
     function load() { report=library.storageReport() }
+    function loadDupes() { dup=library.duplicates(); dupVersion=dup.status.version }
+    onTabChanged:if (tab==="duplicates") loadDupes()
     function openFolder(path) { folder=library.storageFolder(path) }
     function maxBytes(rows) { let m=1; for (let r of rows||[]) m=Math.max(m,r.bytes); return m }
     function plural(n, word) { return n+" "+word+(n===1?"":"s") }
     function showFolder(path) { let e=library.revealFolder(path); if (e) notice(e) }
     function showFile(fid) { let e=library.reveal(fid); if (e) notice(e) }
     function copyPath(path) { library.copy(path); notice("Path copied") }
-    onOpened:{ folder={}; load() }
+    onOpened:{ folder={}; load(); if (tab==="duplicates") loadDupes() }
+    Connections {
+        target:library
+        function onDupesProgress(info) {
+            if (!storagePanel.opened || storagePanel.tab!=="duplicates") return
+            if (info.version!==storagePanel.dupVersion || info.busy!==storagePanel.dup.status.busy) storagePanel.loadDupes()
+            else storagePanel.dup=Object.assign({}, storagePanel.dup, {status:info})
+        }
+    }
     Connections { target:library; function onStorageReady() { if (storagePanel.opened) { storagePanel.load(); if (storagePanel.folder.path) storagePanel.openFolder(storagePanel.folder.path) } } }
 
     // One row: a size bar behind the name, then the size and the actions.
@@ -42,14 +54,14 @@ Panel {
             Glyph { visible:!!row.glyph; text:row.glyph; font.pixelSize:16; color:win.muted }
             Item {
                 Layout.fillWidth:true; implicitHeight:40
-                Rectangle { anchors.left:parent.left; anchors.bottom:parent.bottom; height:3; radius:1.5; color:"#2f6b3f"; width:parent.width*Math.max(0.01,row.bytes/row.most) }
+                Rectangle { visible:row.bytes>=0; anchors.left:parent.left; anchors.bottom:parent.bottom; height:3; radius:1.5; color:"#2f6b3f"; width:parent.width*Math.max(0.01,row.bytes/row.most) }
                 ColumnLayout {
                     anchors.left:parent.left; anchors.right:parent.right; anchors.top:parent.top; spacing:0
                     Caption { Layout.fillWidth:true; text:row.label; color:"#e2e6ef"; elide:Text.ElideMiddle }
                     Caption { Layout.fillWidth:true; visible:!!row.detail; text:row.detail; font.pixelSize:11; elide:Text.ElideMiddle }
                 }
             }
-            Caption { text:sizeText(row.bytes); color:"#e2e6ef"; Layout.preferredWidth:72; horizontalAlignment:Text.AlignRight }
+            Caption { visible:row.bytes>=0; text:sizeText(row.bytes); color:"#e2e6ef"; Layout.preferredWidth:72; horizontalAlignment:Text.AlignRight }
             RowLayout { id:actionRow; spacing:2; Layout.fillWidth:false }
         }
     }
@@ -184,9 +196,57 @@ Panel {
             Caption { visible:(storagePanel.folder.more||0)>0; text:"and "+storagePanel.plural(storagePanel.folder.more||0,"smaller item") }
         }
 
-        // ---------------------------------------------------------------- Duplicates and Health (steps 2 and 3)
+        // ---------------------------------------------------------------- Duplicates
+        ColumnLayout {
+            visible:storagePanel.tab==="duplicates"
+            Layout.fillWidth:true; spacing:8
+            readonly property var st:storagePanel.dup.status||({})
+            RowLayout {
+                Layout.fillWidth:true
+                Caption {
+                    objectName:"dupSummary"; Layout.fillWidth:true; wrapMode:Text.Wrap
+                    color:storagePanel.dup.count?"white":win.muted; font.pixelSize:storagePanel.dup.count?17:13
+                    text:storagePanel.dup.count?storagePanel.plural(storagePanel.dup.count,"group")+" of identical files   \u00b7   "+sizeText(storagePanel.dup.wasted)+" in extra copies"
+                        :!parent.parent.st.started?"Luma compares files of "+sizeText(storagePanel.dup.minimum||65536)+" or more that share a size, then reads them to be sure they match. Files are only read, never changed."
+                        :parent.parent.st.busy?"Looking for duplicates\u2026":"No duplicates found."
+                }
+                Primary { objectName:"findDupes"; visible:!parent.parent.st.started; text:"Find duplicates"; onClicked:{ library.findDuplicates(); storagePanel.loadDupes() } }
+                ActionButton { objectName:"pauseDupes"; visible:!!parent.parent.st.busy; text:storagePanel.dup.status.paused?"Resume":"Pause"; onClicked:library.pauseDuplicates(!storagePanel.dup.status.paused) }
+            }
+            Caption {
+                objectName:"dupProgress"; Layout.fillWidth:true; visible:!!parent.st.busy
+                text:(parent.st.step==="full"?"Reading to confirm":"Comparing")+"   \u00b7   "+(parent.st.done||0)+" of "+(parent.st.total||0)
+                    +(parent.st.paused?"   \u00b7   paused":parent.st.held?"   \u00b7   waiting while Luma is busy":"")
+            }
+            Caption { visible:!parent.st.busy && (parent.st.skipped||0)>0; text:storagePanel.plural(parent.st.skipped||0,"file")+" could not be read (offline or in use) and were left out." }
+            ListView {
+                objectName:"dupGroups"
+                Layout.fillWidth:true; Layout.preferredHeight:win.height*0.52; clip:true; spacing:10
+                model:storagePanel.dup.groups||[]
+                delegate:Rectangle {
+                    required property var modelData
+                    width:ListView.view.width; radius:12; color:"#1f2633"; implicitHeight:groupCol.implicitHeight+16
+                    ColumnLayout {
+                        id:groupCol; anchors.left:parent.left; anchors.right:parent.right; anchors.top:parent.top; anchors.margins:8; spacing:0
+                        Caption { Layout.leftMargin:6; color:"#e2e6ef"; text:modelData.copies.length+" copies of "+sizeText(modelData.size)+"   \u00b7   "+sizeText(modelData.wasted)+" extra" }
+                        Repeater {
+                            model:modelData.copies
+                            SizeRow {
+                                Layout.fillWidth:true; glyph:"\uE8A5"; label:modelData.name; detail:modelData.folder; bytes:-1
+                                actions:[ IconBtn { symbol:"\uE838"; hint:"Show in folder"; onClicked:storagePanel.showFile(modelData.fid) },
+                                          IconBtn { symbol:"\uE8C8"; hint:"Copy path"; onClicked:storagePanel.copyPath(modelData.path) } ]
+                            }
+                        }
+                    }
+                }
+                ScrollBar.vertical:ScrollBar {}
+            }
+            Caption { visible:(storagePanel.dup.more||0)>0; text:"and "+storagePanel.plural(storagePanel.dup.more||0,"smaller group") }
+        }
+
+        // ---------------------------------------------------------------- Health (step 3)
         Caption {
-            visible:storagePanel.tab!=="space"; Layout.fillWidth:true; Layout.preferredHeight:win.height*0.3
+            visible:storagePanel.tab==="health"; Layout.fillWidth:true; Layout.preferredHeight:win.height*0.3
             text:"Coming in this release."
         }
 

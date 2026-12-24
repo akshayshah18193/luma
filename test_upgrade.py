@@ -1746,6 +1746,94 @@ def check_photo_dates():
 def phase_7():
     """Storage insight: the space report, scan sizes over time; nothing is changed on disk."""
     check_space_report()
+    check_duplicates()
+
+
+def check_duplicates():
+    """Only files that share a size are read; only quick matches are read in full; matches group by wasted space;
+    hashes are cached, follow moved files and drop with removed ones; Pause holds; a damaged dup.db is rebuilt;
+    source files are unchanged."""
+    import dupes
+    root = use_profile("Phase7 dupes") / "Library"
+    K = 1024
+    movie, song = os.urandom(3 * 1024 * K), os.urandom(200 * K)
+    fixture = {"Films/movie.mkv": movie, "Backup/movie copy.mkv": movie, "Old/movie (1).mkv": movie,
+               "Music/song.mp3": song, "Phone/song.mp3": song,
+               "Other/same size.mp3": os.urandom(200 * K),                       # same size, different start
+               "Other/same start.mp3": song[:-16] + b"0123456789abcdef",         # same start, different end
+               "Small/a.txt": b"x" * 1000, "Small/b.txt": b"x" * 1000}            # under 64 KB: never compared
+    for name, data in fixture.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(data)
+    before = {name: ((root / name).read_bytes(), (root / name).stat().st_mtime_ns) for name in fixture}
+    app.state["roots"] = [str(root)]
+    app.scan(app.state["roots"])
+    reads = {"quick": [], "full": []}
+    real_quick, real_full = dupes.quick_hash, dupes.full_hash
+
+    def counted(kind, real):
+        def read(path, *args):
+            reads[kind].append(os.path.relpath(path, root).replace(os.sep, "/"))
+            return real(path, *args)
+        return read
+    dupes.quick_hash, dupes.full_hash = counted("quick", real_quick), counted("full", real_full)
+    try:
+        lib = Library()
+        lib.refresh()
+        for _ in range(5):
+            lib.pulse_text()
+            qapp.processEvents()
+        assert not reads["quick"] and not lib.duplicates()["status"]["started"], "nothing is read before Find"
+        lib.findDuplicates()
+        wait(lambda: (lib.pulse_text() or True) and not lib.dup_worker.busy, "duplicates", 30)
+        found = lib.duplicates()
+        names = [sorted(c["name"] for c in g["copies"]) for g in found["groups"]]
+        assert names == [["movie (1).mkv", "movie copy.mkv", "movie.mkv"], ["song.mp3", "song.mp3"]], names
+        assert found["wasted"] == 2 * len(movie) + len(song) and found["files"] == 5 and found["count"] == 2
+        assert sorted(reads["quick"]) == sorted(n for n in fixture if not n.startswith("Small")), reads["quick"]
+        assert sorted(reads["full"]) == sorted(n for n in fixture if n.split("/")[0] in ("Films", "Backup", "Old",
+                                                                                       "Music", "Phone")), reads
+        # A moved copy keeps its hashes; a removed one drops out; nothing else is read again.
+        reads["quick"].clear(), reads["full"].clear()
+        (root / "Films" / "Kept").mkdir()
+        os.replace(root / "Old" / "movie (1).mkv", root / "Films" / "Kept" / "movie (1).mkv")
+        os.remove(root / "Phone" / "song.mp3")
+        app.scan(app.state["roots"])
+        lib.refresh()
+        wait(lambda: (lib.pulse_text() or True) and lib.dup_worker.wanted is app.files and not lib.dup_worker.busy,
+             "duplicates after changes", 30)
+        found = lib.duplicates()
+        assert [sorted(c["name"] for c in g["copies"]) for g in found["groups"]] == [
+            ["movie (1).mkv", "movie copy.mkv", "movie.mkv"]], found["groups"]
+        assert not reads["quick"] and not reads["full"], reads
+        # Pause holds the worker between files; Resume finishes.
+        (root / "New").mkdir()
+        (root / "New" / "movie 3.mkv").write_bytes(movie)
+        lib.pauseDuplicates(True)
+        app.scan(app.state["roots"])
+        lib.refresh()
+        for _ in range(10):
+            lib.pulse_text()
+            time.sleep(0.05)
+        assert not reads["full"] and lib.duplicates()["status"]["paused"], reads
+        lib.pauseDuplicates(False)
+        wait(lambda: (lib.pulse_text() or True) and not lib.dup_worker.busy and lib.duplicates()["files"] == 4,
+             "duplicates after resume", 30)
+        lib.shutdown()
+    finally:
+        dupes.quick_hash, dupes.full_hash = real_quick, real_full
+    # A damaged dup.db is set aside and rebuilt; the cache is only a shortcut.
+    (app.home / "dup.db").write_bytes(b"not a database" * 100)
+    index = dupes.DupIndex(app.home / "dup.db")
+    assert index.ok and not index.known and list(app.home.glob("dup.db.damaged-*"))
+    index.close()
+    fixture["Films/Kept/movie (1).mkv"] = fixture.pop("Old/movie (1).mkv")
+    del fixture["Phone/song.mp3"]
+    for name, data in fixture.items():
+        assert (root / name).read_bytes() == data, name
+    assert all((root / n).stat().st_mtime_ns == before[n][1] for n in fixture if n in before), "times unchanged"
+    print("Phase 7 duplicates OK: same size then quick then full hash, bounded reads, groups by wasted space,"
+          " cache follows moves and removals, Pause, damaged dup.db rebuilt, sources unchanged")
 
 
 def check_space_report():

@@ -12,6 +12,7 @@ from PySide6 import QtQuick, QtMultimedia
 import app
 import courses as course_rules
 import docread
+import dupes
 import meta as metadata
 import opener
 import storage
@@ -58,6 +59,7 @@ class Library(QObject, Views, PlayQueue, Playlists):
     _previewDone = Signal(str, object)
     _contentFound = Signal(str, object)      # from the search thread: text, hits
     storageReady = Signal()                  # the space report was measured again
+    dupesProgress = Signal("QVariantMap")    # duplicate finding progressed or found more
     _storageBuilt = Signal(object, object)   # from the storage thread: (files, roots), (report, history)
 
     def __init__(self):
@@ -124,6 +126,12 @@ class Library(QObject, Views, PlayQueue, Playlists):
         self.storage_summary = {}
         self.storage_building = None
         self._storageBuilt.connect(self.storage_built)
+        # Duplicates: hashed only after the user opens the Duplicates tab, then kept current (dup.db).
+        self.dups = dupes.DupIndex(app.home / "dup.db")
+        self.dup_worker = dupes.Worker(self.dups, app.checked_path)
+        self.dup_paused = False
+        self.dup_shown = {}
+        self.dup_cache = (None, None, None)     # (files, worker version, result)
         # Read the text inside documents in the background, for search (text.db).
         self.texts = textindex.TextIndex(app.home / "text.db")
         self.text_reader = textindex.Worker(self.texts, app.checked_path)
@@ -252,6 +260,39 @@ class Library(QObject, Views, PlayQueue, Playlists):
         self.storage, self.storage_key = report, key
         self.storage_summary = report.summary(history)
         self.storageReady.emit()
+
+    @Slot(result="QVariantMap")
+    def dupStatus(self):
+        info = self.dup_worker.status()
+        info.update(paused=self.dup_paused, version=self.dup_worker.version)
+        return info
+
+    @Slot()
+    def findDuplicates(self):
+        """Start (or bring up to date) the duplicate search. Nothing is hashed before the user asks."""
+        self.dup_worker.want(app.files)
+
+    @Slot(bool)
+    def pauseDuplicates(self, on):
+        self.dup_paused = bool(on)
+        self.pulse_text()
+
+    @Slot(result="QVariantMap")
+    def duplicates(self):
+        """Groups of files with the same contents, largest wasted space first, from the hashes found so far."""
+        files, version = app.files, self.dup_worker.version
+        if self.dup_cache[0] is not files or self.dup_cache[1] != version:
+            groups = dupes.groups_of(files, self.dups)
+            rows = []
+            for size, fids in groups[:dupes.MAX_GROUPS]:
+                copies = [{"fid": f, "name": os.path.basename(files[f][0]), "path": files[f][0],
+                           "folder": os.path.dirname(files[f][0])} for f in fids]
+                rows.append({"size": size, "wasted": size * (len(fids) - 1), "copies": copies})
+            result = {"groups": rows, "count": len(groups), "more": max(0, len(groups) - dupes.MAX_GROUPS),
+                      "wasted": sum(size * (len(fids) - 1) for size, fids in groups),
+                      "files": sum(len(fids) for _, fids in groups)}
+            self.dup_cache = (files, version, result)
+        return dict(self.dup_cache[2], status=self.dupStatus(), minimum=dupes.MIN_SIZE)
 
     @Slot(str, result="QVariantMap")
     def storageFolder(self, path):
@@ -689,6 +730,16 @@ class Library(QObject, Views, PlayQueue, Playlists):
         except RuntimeError:                 # the window was closed; the library may outlive it
             self.window, video = None, False
         self.text_reader.hold(self.text_paused or video or app.status.get("busy") or self.reader.busy)
+        # Hashing waits for everything else that needs the disk, document reading included.
+        busy = video or app.status.get("busy") or self.reader.busy
+        reading = self.text_reader.busy and not self.text_reader.held.is_set()
+        self.dup_worker.hold(self.dup_paused or busy or reading)
+        if self.dup_worker.wanted is not None and self.dup_worker.wanted is not app.files and not app.status.get("busy"):
+            self.dup_worker.want(app.files)      # the index changed: check new and changed files
+        info = self.dupStatus()
+        if info != self.dup_shown:
+            self.dup_shown = info
+            self.dupesProgress.emit(info)
         if self.texts.version != self.content_version:   # new text: cached search results are stale
             self.content_version = self.texts.version
             self.content_cache.clear()
@@ -813,6 +864,7 @@ class Library(QObject, Views, PlayQueue, Playlists):
         moved = {old: new for old, (new, _) in pending.items()}
         self.activity.carry(moved)
         self.texts.rekey(moved)
+        self.dups.rekey(moved)
         self.favs = set(self.activity.favorites())
         self.meta.rekey(moved)
         for old, new in moved.items():
@@ -944,6 +996,8 @@ class Library(QObject, Views, PlayQueue, Playlists):
         self.text_reader.shutdown()
         self.searcher.shutdown()
         self.texts.close()
+        self.dup_worker.shutdown()
+        self.dups.close()
         for w in self.watchers.values():
             w.stop()
         self.watchers.clear()

@@ -589,7 +589,34 @@ if sub:
     QTest.qWait(200)
     assert plain(storage_panel.property("folder"))["parent"]==str(root)
 assert lib.revealFolder("C:\\Windows"), "folders outside the sources are not shown"
+# Duplicates: nothing is read before Find duplicates; then two identical copies form one group.
 storage_panel.close()
+copies=root/"Copies"
+copies.mkdir()
+twin=os.urandom(200*1024)
+for name in ("twin a.bin","twin b.bin"):
+    (copies/name).write_bytes(twin)
+(copies/"same size.bin").write_bytes(os.urandom(200*1024))
+assert not lib.change("scan")
+wait_scan()
+w.reload()
+storage_panel.open()
+storage_panel.setProperty("tab","duplicates")
+QTest.qWait(300)
+assert not plain(storage_panel.property("dup"))["status"]["started"] and w.findChild(QObject,"findDupes").property("visible")
+assert not (app.home/"dup.db").exists() or not lib.dups.known, "nothing hashed before the user asks"
+lib.findDuplicates()
+wait_until(lambda: plain(storage_panel.property("dup")).get("count")==1, 20)
+dup=plain(storage_panel.property("dup"))
+assert {c["name"] for c in dup["groups"][0]["copies"]}=={"twin a.bin","twin b.bin"} and dup["wasted"]==200*1024, dup
+assert w.findChild(QObject,"dupGroups").property("count")==1
+grab("duplicates")
+assert (copies/"twin a.bin").read_bytes()==twin
+storage_panel.close()
+shutil.rmtree(copies)
+assert not lib.change("scan")
+wait_scan()
+w.reload()
 QTest.qWait(200)
 w.findChild(QObject,"sources").open()
 QTest.qWait(300)
