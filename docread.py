@@ -570,3 +570,522 @@ def rough_text(data, clock):
                 found.append((m.start(), text))
     found.sort()
     return "\n".join(t for _, t in found)
+
+
+# ---- previews -------------------------------------------------------------------------------------------
+#
+# preview(path) returns what the document viewer draws, as plain data (dicts, lists and strings), with the same
+# limits and refusals as extract(). Its "kind" says how:
+#   flow:   blocks [{"t": "h", "level": 1-6, "text"}, {"t": "p", "text"}, {"t": "table", "rows": [[text]]}]
+#   sheets: sheets [{"name", "rows": [[text]], "widths": [chars per column], "more": bool}]
+#   slides: slides [{"title", "body": [line], "notes"}]
+#   text:   text
+#   error:  nothing to show
+# and "note", a line shown above it ("" when there is nothing to say).
+
+PREVIEW_TYPES = INDEXED | {"json", "log"}
+SHEET_ROWS = 200
+SHEET_COLS = 50
+MAX_BLOCKS = 3000
+MAX_SLIDES = 500
+TABLE_ROWS = 200
+
+
+def preview(path, ext=None, deadline=None):
+    path = Path(path)
+    ext = (ext or path.suffix[1:]).lower()
+    if ext not in PREVIEW_TYPES:
+        return {"kind": "error", "note": "No preview for this type of file."}
+    try:
+        size = path.stat().st_size
+        if size > MAX_FILE:
+            return {"kind": "error", "note": "Too big to preview."}
+        if size == 0:
+            return {"kind": "error", "note": "This file is empty."}
+        clock = Clock(deadline or time.monotonic() + TIME_LIMIT)
+        if ext == "csv":
+            out = csv_preview(read_plain(path), clock)
+        elif ext in PLAIN or ext in ("json", "log"):
+            out = {"kind": "text", "text": tidy(read_plain(path))}
+        elif ext == "rtf":
+            out = flow_from_text(rtf_text(read_bytes(path, MAX_FILE), clock))
+        elif ext in BINARY:
+            out = {"kind": "text", "text": tidy(rough_text(read_bytes(path, BINARY_READ), clock))[:MAX_CHARS],
+                   "note": "Old Office format: Luma shows only the text it can find, without layout."}
+        elif ext == "pdf":
+            return {"kind": "error", "note": "PDFs open in the reader."}
+        else:
+            with zipfile.ZipFile(path) as z:
+                out = PREVIEWS[ext](Archive(z, clock), clock)
+    except Skipped as e:
+        return {"kind": "error", "note": f"No preview: {e}."}
+    except Unreadable as e:
+        return {"kind": "error", "note": f"This file could not be read ({e})."}
+    except (zipfile.BadZipFile, ET.ParseError, KeyError, ValueError, IndexError, UnicodeError,
+            EOFError, OSError, RuntimeError, NotImplementedError):
+        return {"kind": "error", "note": "This file could not be read: it may be damaged."}
+    out.setdefault("note", "")
+    if not has_content(out):
+        return {"kind": "error", "note": out["note"] or "No readable text in this file."}
+    return out
+
+
+def has_content(out):
+    kind = out["kind"]
+    if kind == "flow":
+        return bool(out["blocks"])
+    if kind == "sheets":
+        return any(s["rows"] for s in out["sheets"])
+    if kind == "slides":
+        return bool(out["slides"])
+    return bool(out.get("text"))
+
+
+class Flow:
+    """Collects blocks for a flow preview, within MAX_BLOCKS and MAX_CHARS."""
+
+    def __init__(self, clock):
+        self.blocks, self.chars, self.clock, self.more = [], 0, clock, False
+
+    @property
+    def full(self):
+        return len(self.blocks) >= MAX_BLOCKS or self.chars >= MAX_CHARS
+
+    def add(self, block, chars):
+        if self.full:
+            self.more = True
+            return
+        if len(self.blocks) % 200 == 0:
+            self.clock.check()
+        self.blocks.append(block)
+        self.chars += chars
+
+    def heading(self, text, level):
+        text = " ".join(text.split())
+        if text:
+            self.add({"t": "h", "level": max(1, min(6, level)), "text": text}, len(text))
+
+    def paragraph(self, text):
+        text = tidy(text)
+        if text:
+            self.add({"t": "p", "text": text}, len(text))
+
+    def table(self, rows):
+        rows = [[" ".join(c.split()) for c in r] for r in rows[:TABLE_ROWS] if any(c.strip() for c in r)]
+        if rows:
+            width = max(len(r) for r in rows)
+            rows = [r + [""] * (width - len(r)) for r in rows]
+            self.add({"t": "table", "rows": rows}, sum(len(c) for r in rows for c in r))
+
+    def result(self):
+        note = "Preview shows the beginning of this document." if self.more else ""
+        return {"kind": "flow", "blocks": self.blocks, "note": note}
+
+
+def flow_from_text(text, clock=None):
+    flow = Flow(clock or Clock(time.monotonic() + TIME_LIMIT))
+    for para in re.split(r"\n\s*\n|\n", tidy(text)):
+        flow.paragraph(para)
+    return flow.result()
+
+
+# Word
+
+def word_styles(a):
+    """Style id -> heading level, from styles.xml names ("heading 2", "Title"), which do not depend on the
+    language the document was written in, unlike the style ids."""
+    levels = {}
+    if not a.has("word/styles.xml"):
+        return levels
+    for st in a.tree("word/styles.xml").iter(W + "style"):
+        name = (st.find(W + "name").get(W + "val", "") if st.find(W + "name") is not None else "").lower()
+        m = re.fullmatch(r"heading (\d)", name)
+        if m:
+            levels[st.get(W + "styleId")] = int(m[1])
+        elif name == "title":
+            levels[st.get(W + "styleId")] = 1
+        elif name == "subtitle":
+            levels[st.get(W + "styleId")] = 2
+    return levels
+
+
+def word_level(p, styles):
+    ppr = p.find(W + "pPr")
+    if ppr is None:
+        return 0
+    style = ppr.find(W + "pStyle")
+    if style is not None:
+        sid = style.get(W + "val") or ""
+        if sid in styles:
+            return styles[sid]
+        m = re.fullmatch(r"(?i)heading(\d)|(title)", sid)   # files without styles.xml use the English ids
+        if m:
+            return int(m[1]) if m[1] else 1
+    outline = ppr.find(W + "outlineLvl")
+    if outline is not None and (outline.get(W + "val") or "").isdigit() and int(outline.get(W + "val")) < 6:
+        return int(outline.get(W + "val")) + 1
+    return 0
+
+
+def word_cell(tc):
+    return "\n".join(word_paragraph(p) for p in tc.iter(W + "p"))
+
+
+def preview_docx(a, clock):
+    styles = word_styles(a)
+    body = a.tree("word/document.xml").find(W + "body")
+    flow = Flow(clock)
+    for el in (body if body is not None else []):
+        if flow.full:
+            flow.more = True
+            break
+        if el.tag == W + "p":
+            level = word_level(el, styles)
+            if level:
+                flow.heading(word_paragraph(el), level)
+            else:
+                flow.paragraph(word_paragraph(el))
+        elif el.tag == W + "tbl":
+            flow.table([[word_cell(tc) for tc in tr.iter(W + "tc")] for tr in el.iter(W + "tr")])
+        elif el.tag == W + "sdt":                      # content controls wrap ordinary paragraphs
+            for p in el.iter(W + "p"):
+                flow.paragraph(word_paragraph(p))
+    return flow.result()
+
+
+# OpenDocument text
+
+def odf_walk(el, flow):
+    for child in el:
+        if flow.full:
+            flow.more = True
+            return
+        tag = child.tag
+        if tag == ODF_TEXT + "h":
+            level = child.get(ODF_TEXT + "outline-level", "1")
+            flow.heading(odf_text(child), int(level) if level.isdigit() else 1)
+        elif tag == ODF_TEXT + "p":
+            flow.paragraph(odf_text(child))
+        elif tag == ODF_TABLE + "table":
+            rows = []
+            for row in child.iter(ODF_TABLE + "table-row"):
+                rows.append(["\n".join(odf_text(p) for p in cell.iter(ODF_TEXT + "p"))
+                             for cell in row if cell.tag == ODF_TABLE + "table-cell"])
+            flow.table(rows)
+        elif tag == ODF_TEXT + "list":
+            for item in child.iter(ODF_TEXT + "list-item"):
+                text = "\n".join(odf_text(p) for p in item if p.tag in (ODF_TEXT + "p", ODF_TEXT + "h"))
+                flow.paragraph("\u2022 " + text if text.strip() else "")
+        elif tag in (ODF_TEXT + "section", ODF_OFFICE + "text", ODF_OFFICE + "body"):
+            odf_walk(child, flow)
+
+
+def preview_odt(a, clock):
+    flow = Flow(clock)
+    odf_walk(a.tree(odf_body(a)), flow)
+    return flow.result()
+
+
+# E-books
+
+class BlockMarkup(Markup):
+    """Headings and paragraphs of an XHTML chapter."""
+    HEADINGS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
+
+    def __init__(self, flow):
+        super().__init__()
+        self.flow, self.level = flow, 0
+
+    def flush(self):
+        text = re.sub(r"[ \t]+", " ", "".join(self.parts))
+        self.parts = []
+        if self.level:
+            self.flow.heading(text, self.level)
+        else:
+            for para in text.split("\n"):
+                self.flow.paragraph(para)
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.BLOCK and not self.hidden:
+            self.flush()
+            self.level = self.HEADINGS.get(tag, 0)
+        if tag in ("script", "style", "head"):
+            self.hidden += 1
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style", "head"):
+            self.hidden = max(0, self.hidden - 1)
+        elif tag in self.BLOCK and not self.hidden:
+            self.flush()
+            self.level = 0
+
+    def close(self):
+        super().close()
+        self.flush()
+
+
+def preview_epub(a, clock):
+    flow = Flow(clock)
+    container = a.tree("META-INF/container.xml")
+    root = next((r.get("full-path") for r in container.iter() if r.tag.endswith("rootfile")), None)
+    if not root or not a.has(root):
+        raise Unreadable("no package file")
+    opf = a.tree(root)
+    folder = posixpath.dirname(root)
+    manifest = {i.get("id"): i.get("href", "") for i in opf.iter() if i.tag.endswith("}item")}
+    for ref in (i for i in opf.iter() if i.tag.endswith("}itemref")):
+        if flow.full:
+            flow.more = True
+            break
+        href = manifest.get(ref.get("idref"), "").split("#")[0]
+        name = posixpath.normpath(posixpath.join(folder, href)) if href else ""
+        if name and a.has(name):
+            reader = BlockMarkup(flow)
+            reader.feed(decode(a.read(name)))
+            reader.close()
+    return flow.result()
+
+
+# Spreadsheets
+
+def column_name(n):
+    """1 -> A, 27 -> AA."""
+    name = ""
+    while n:
+        n, r = divmod(n - 1, 26)
+        name = chr(65 + r) + name
+    return name
+
+
+def sheet(name, cells, more=False):
+    """cells: {(row, col): text}, 0-based, already limited to SHEET_ROWS x SHEET_COLS."""
+    if not cells:
+        return {"name": name, "rows": [], "widths": [], "more": more}
+    height = max(r for r, _ in cells) + 1
+    width = max(c for _, c in cells) + 1
+    rows = [[""] * width for _ in range(height)]
+    for (r, c), text in cells.items():
+        rows[r][c] = text
+    widths = [min(40, max(4, max(len(rows[r][c]) for r in range(height)))) for c in range(width)]
+    return {"name": name, "rows": rows, "widths": widths, "more": more}
+
+
+def number_text(v):
+    try:
+        f = float(v)
+    except ValueError:
+        return v
+    if f.is_integer() and abs(f) < 1e15:
+        return str(int(f))
+    return format(f, ".10g")
+
+
+DATE_FORMATS = set(range(14, 23)) | {45, 46, 47}
+
+
+def xlsx_date_styles(a):
+    """Indexes of cell styles that show a date or time, so their serial numbers can be shown as dates."""
+    if not a.has("xl/styles.xml"):
+        return {}
+    root = a.tree("xl/styles.xml")
+    custom = {}
+    for f in root.iter(S + "numFmt"):
+        code = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.', "", f.get("formatCode", "")).lower()
+        if re.search(r"[dy]", code) or re.search(r"h|s", code):
+            custom[f.get("numFmtId")] = ("y" in code or "d" in code, "h" in code or "s" in code)
+    xfs = root.find(S + "cellXfs")
+    styles = {}
+    for i, xf in enumerate(xfs if xfs is not None else []):
+        fmt = xf.get("numFmtId", "0")
+        if fmt.isdigit() and int(fmt) in DATE_FORMATS:
+            styles[i] = (int(fmt) not in (18, 19, 20, 21, 45, 46, 47), int(fmt) >= 18)
+        elif fmt in custom:
+            styles[i] = custom[fmt]
+    return styles
+
+
+def serial_date(v, kind):
+    import datetime
+    try:
+        f = float(v)
+        when = datetime.datetime(1899, 12, 30) + datetime.timedelta(days=f)
+    except (ValueError, OverflowError):
+        return v
+    has_date, has_time = kind
+    if has_date and (not has_time or f.is_integer()):
+        return when.strftime("%Y-%m-%d")
+    if has_date:
+        return when.strftime("%Y-%m-%d %H:%M")
+    return when.strftime("%H:%M:%S" if when.second else "%H:%M")
+
+
+def preview_xlsx(a, clock):
+    strings = []
+    if a.has("xl/sharedStrings.xml"):
+        strings = ["".join(t.text or "" for t in si.iter(S + "t"))
+                   for si in a.iterparse("xl/sharedStrings.xml", {S + "si"})]
+    dates = xlsx_date_styles(a)
+    sheets = []
+    if a.has("xl/workbook.xml"):
+        rels = a.rels("xl/workbook.xml")
+        for sh in a.tree("xl/workbook.xml").iter(S + "sheet"):
+            target = rels.get(sh.get(R + "id"))
+            if target and a.has(target):
+                sheets.append((sh.get("name", ""), target))
+    if not sheets:
+        found = [n for n in a.names if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n)]
+        sheets = [(n.split("/")[-1][:-4], n) for n in sorted(found, key=lambda n: int(re.findall(r"\d+", n)[-1]))]
+    out = []
+    for title, name in sheets:
+        cells, more, next_row = {}, False, 0
+        for row in a.iterparse(name, {S + "row"}):
+            r = int(row.get("r")) - 1 if (row.get("r") or "").isdigit() else next_row
+            next_row = r + 1
+            if r >= SHEET_ROWS:
+                more = True
+                break
+            next_col = 0
+            for c in row.iter(S + "c"):
+                col = cell_ref(c.get("r")) - 1 if c.get("r") else next_col
+                if col < 0:
+                    col = next_col
+                next_col = col + 1
+                if col >= SHEET_COLS:
+                    more = True
+                    continue
+                kind, v = c.get("t"), c.findtext(S + "v")
+                if kind == "s" and v is not None:
+                    v = strings[int(v)] if v.isdigit() and int(v) < len(strings) else ""
+                elif kind == "inlineStr":
+                    v = "".join(t.text or "" for t in c.iter(S + "t"))
+                elif kind == "b":
+                    v = "TRUE" if v == "1" else "FALSE"
+                elif v is not None and kind in (None, "n"):
+                    style = c.get("s")
+                    v = serial_date(v, dates[int(style)]) if style and style.isdigit() and int(style) in dates \
+                        else number_text(v)
+                if v:
+                    cells[(r, col)] = v
+        out.append(sheet(title, cells, more))
+    return {"kind": "sheets", "sheets": out}
+
+
+def preview_ods(a, clock):
+    out = []
+    for table in a.iterparse(odf_body(a), {ODF_TABLE + "table"}):
+        cells, more, r = {}, False, 0
+        for row in table.iter(ODF_TABLE + "table-row"):
+            if r >= SHEET_ROWS:
+                more = True
+                break
+            values, col = {}, 0
+            for cell in row:
+                if cell.tag not in (ODF_TABLE + "table-cell", ODF_TABLE + "covered-table-cell"):
+                    continue
+                repeat = int(cell.get(ODF_TABLE + "number-columns-repeated", "1") or 1)
+                text = "\n".join(odf_text(p) for p in cell.iter(ODF_TEXT + "p")).strip()
+                if text:
+                    for k in range(min(repeat, SHEET_COLS - col)):
+                        values[col + k] = text
+                col += repeat
+                if col >= SHEET_COLS:
+                    more = more or bool(text)
+                    break
+            repeat = int(row.get(ODF_TABLE + "number-rows-repeated", "1") or 1)
+            if values:
+                for k in range(min(repeat, SHEET_ROWS - r)):
+                    cells.update({(r + k, c): t for c, t in values.items()})
+            r += repeat
+            clock.check()
+        out.append(sheet(table.get(ODF_TABLE + "name", ""), cells, more))
+    return {"kind": "sheets", "sheets": out}
+
+
+def csv_preview(text, clock):
+    import csv
+    sample = text[:4096]
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
+    except csv.Error:
+        dialect = csv.excel
+    cells, more = {}, False
+    for r, row in enumerate(csv.reader(io.StringIO(text), dialect)):
+        if r >= SHEET_ROWS:
+            more = True
+            break
+        if len(row) > SHEET_COLS:
+            more = True
+        for c, value in enumerate(row[:SHEET_COLS]):
+            if value.strip():
+                cells[(r, c)] = value.strip()
+    return {"kind": "sheets", "sheets": [sheet("", cells, more)]}
+
+
+# Presentations
+
+def shape_kind(sp):
+    ph = sp.find(f".//{P}nvPr/{P}ph")
+    return ph.get("type", "body") if ph is not None else ""
+
+
+def shape_lines(sp):
+    return ["".join(t.text or "" for t in p.iter(A + "t")) for p in sp.iter(A + "p")]
+
+
+def preview_pptx(a, clock):
+    names = []
+    if a.has("ppt/presentation.xml"):
+        rels = a.rels("ppt/presentation.xml")
+        for s in a.tree("ppt/presentation.xml").iter(P + "sldId"):
+            target = rels.get(s.get(R + "id"))
+            if target and a.has(target):
+                names.append(target)
+    if not names:
+        found = [n for n in a.names if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)]
+        names = sorted(found, key=lambda n: int(re.findall(r"\d+", n)[-1]))
+    slides, more = [], len(names) > MAX_SLIDES
+    for name in names[:MAX_SLIDES]:
+        clock.check()
+        title, body = "", []
+        for sp in a.tree(name).iter(P + "sp"):
+            lines = [line for line in shape_lines(sp) if line.strip()]
+            if shape_kind(sp) in ("title", "ctrTitle") and not title:
+                title = " ".join(lines)
+            elif shape_kind(sp) not in ("sldNum", "dt", "ftr"):
+                body.extend(lines)
+        notes = ""
+        for target in a.rels(name).values():
+            if "notesSlide" in target and a.has(target):
+                notes = "\n".join(line for sp in a.tree(target).iter(P + "sp") if shape_kind(sp) == "body"
+                                  for line in shape_lines(sp) if line.strip())
+                break
+        slides.append({"title": title, "body": body, "notes": notes})
+    return {"kind": "slides", "slides": slides,
+            "note": f"Preview shows the first {MAX_SLIDES} slides." if more else ""}
+
+
+PRESENTATION = "{urn:oasis:names:tc:opendocument:xmlns:presentation:1.0}"
+
+
+def preview_odp(a, clock):
+    slides = []
+    for page in a.iterparse(odf_body(a), {ODF_DRAW + "page"}):
+        if len(slides) >= MAX_SLIDES:
+            break
+        title, body, notes = "", [], ""
+        for frame in page:
+            if frame.tag == PRESENTATION + "notes":
+                notes = "\n".join(t for t in (odf_text(p) for p in frame.iter(ODF_TEXT + "p")) if t.strip())
+                continue
+            lines = [odf_text(p) for p in frame.iter() if p.tag in (ODF_TEXT + "p", ODF_TEXT + "h")]
+            lines = [line for line in lines if line.strip()]
+            if frame.get(PRESENTATION + "class") == "title" and not title:
+                title = " ".join(lines)
+            else:
+                body.extend(lines)
+        slides.append({"title": title, "body": body, "notes": notes})
+    return {"kind": "slides", "slides": slides}
+
+
+PREVIEWS = {"docx": preview_docx, "xlsx": preview_xlsx, "pptx": preview_pptx,
+            "odt": preview_odt, "ods": preview_ods, "odp": preview_odp, "epub": preview_epub}

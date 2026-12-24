@@ -13,12 +13,14 @@ import threading
 import time
 from contextlib import closing
 
-SCHEMA = 1
+SCHEMA = 2                # 1: photo dates and song tags. 2: video durations.
 PHOTO_EXT = {"jpg", "jpeg", "jfif", "tif", "tiff", "dng"}
 TAG_EXT = {"mp3", "flac", "m4a", "aac", "mp4", "ogg", "opus"}
 MAX_TAG = 16 << 20        # ignore larger tag blocks
 MAX_ART = 12 << 20        # ignore larger embedded pictures
-FIELDS = ("taken", "width", "height", "camera", "title", "artist", "album", "albumartist", "track", "disc", "year", "art")
+FIELDS = ("taken", "width", "height", "camera", "title", "artist", "album", "albumartist", "track", "disc", "year", "art",
+          "duration")
+VIDEO_EXT = {"mp4", "m4v", "mov", "mkv", "webm"}    # durations read from headers
 
 
 # ---------------------------------------------------------------- dates
@@ -449,6 +451,92 @@ def read_mp4(f, size, want_art):
     return out, art
 
 
+def mp4_duration(f, size):
+    """Milliseconds from the movie header box (moov/mvhd), which may sit before or after the media data."""
+    moov = next(((s, e) for k, s, e in _atoms(f, 0, size) if k == b"moov"), None)
+    if not moov:
+        return 0
+    mvhd = next(((s, e) for k, s, e in _atoms(f, *moov) if k == b"mvhd"), None)
+    if not mvhd:
+        return 0
+    f.seek(mvhd[0])
+    head = f.read(32)
+    if len(head) < 20:
+        return 0
+    if head[0] == 1:
+        if len(head) < 32:
+            return 0
+        scale, length = struct.unpack(">IQ", head[20:32])
+    else:
+        scale, length = struct.unpack(">II", head[12:20])
+    if not scale or length in (0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
+        return 0
+    return int(length * 1000 / scale)
+
+
+EBML_SEGMENT, EBML_INFO, EBML_CLUSTER = 0x18538067, 0x1549A966, 0x1F43B675
+EBML_SCALE, EBML_DURATION = 0x2AD7B1, 0x4489
+
+
+def _vint(data, at, keep_marker):
+    """An EBML variable-length integer at data[at]: (value, next position), or (None, at) if malformed."""
+    if at >= len(data) or data[at] == 0:
+        return None, at
+    first = data[at]
+    length = 8 - first.bit_length() + 1
+    if at + length > len(data):
+        return None, at
+    value = first if keep_marker else first & ((1 << (8 - length)) - 1)
+    for b in data[at + 1:at + length]:
+        value = (value << 8) | b
+    unknown = not keep_marker and value == (1 << (7 * length)) - 1
+    return (-1 if unknown else value), at + length
+
+
+def mkv_duration(f):
+    """Milliseconds from the Segment's Info element, read from the first megabyte only."""
+    data = f.read(1 << 20)
+    at = 0
+    while at < len(data):                       # top level: EBML header, then the Segment
+        eid, at = _vint(data, at, True)
+        size, at = _vint(data, at, False)
+        if eid is None or size is None:
+            return 0
+        if eid == EBML_SEGMENT:
+            break
+        if size < 0:
+            return 0
+        at += size
+    else:
+        return 0
+    scale, duration = 1_000_000, None
+    while at < len(data):                       # Segment children until Info is read or a Cluster begins
+        eid, at = _vint(data, at, True)
+        size, at = _vint(data, at, False)
+        if eid is None or size is None or eid == EBML_CLUSTER:
+            break
+        if eid == EBML_INFO and size > 0:
+            end = min(at + size, len(data))
+            while at < end:
+                cid, at = _vint(data, at, True)
+                csize, at = _vint(data, at, False)
+                if cid is None or csize is None or csize < 0:
+                    break
+                body = data[at:at + csize]
+                if cid == EBML_SCALE and 0 < csize <= 8:
+                    scale = int.from_bytes(body, "big") or scale
+                elif cid == EBML_DURATION and csize in (4, 8):
+                    duration = struct.unpack(">f" if csize == 4 else ">d", body)[0]
+                at += csize
+            break
+        if size < 0:
+            break
+        at += size
+    if not duration or duration != duration or duration <= 0:
+        return 0
+    return int(duration * scale / 1_000_000)
+
+
 def read_ogg(f):
     """Comments live in the second packet of the first logical stream."""
     data = f.read(512 << 10)
@@ -507,10 +595,17 @@ def read(path, ext, size, want_art=lambda tags: True):
                 out, art = read_flac(f, want_art)
             elif ext in ("m4a", "mp4"):
                 out, art = read_mp4(f, size, want_art)
+            if ext in ("mp4", "m4v", "mov"):
+                out["duration"] = mp4_duration(f, size)
+            elif ext in ("mkv", "webm"):
+                f.seek(0)
+                out["duration"] = mkv_duration(f)
             elif ext in ("ogg", "opus"):
                 out = read_ogg(f)
     except (OSError, ValueError, struct.error, IndexError, OverflowError, MemoryError):
         pass
+    if "duration" in out and not (0 < out["duration"] < 1000 * 3600 * 100):
+        out["duration"] = 0                     # nothing sensible: playback will tell
     for key in ("track", "disc", "year"):
         if key in out:
             out[key] = _number(str(out[key]))
@@ -545,8 +640,12 @@ class Meta:
         if version > SCHEMA:
             db.close()
             raise RuntimeError("newer meta.db")
+        if 0 < version < 2:                      # durations: a new column, older rows keep their tags
+            columns = {row[1] for row in db.execute("pragma table_info(meta)")}
+            if "duration" not in columns:
+                db.execute("alter table meta add column duration integer")
         db.execute("create table if not exists meta(fid text primary key, size integer, modified real, "
-                   + ", ".join(f"{k} {'real' if k == 'taken' else 'integer' if k in ('width', 'height', 'track', 'disc', 'year') else 'text'}" for k in FIELDS)
+                   + ", ".join(f"{k} {'real' if k == 'taken' else 'integer' if k in ('width', 'height', 'track', 'disc', 'year', 'duration') else 'text'}" for k in FIELDS)
                    + ") without rowid")
         db.execute(f"pragma user_version={SCHEMA}")
         db.commit()

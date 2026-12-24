@@ -540,7 +540,9 @@ def phase_3():
         assert app.state["lists"]["Mix"] == [str(music / "renamed.mp3")]
         assert lib.query("Music", "", "", "", "Mix", 0, 60)["total"] == 1
         assert app.files[song2][5] == indexed, "a moved file keeps its first-indexed date"
-        assert rows[str(music / "renamed.mp3")]["title"] == "First Song" and not lib.pending, "tags are not read again"
+        # Only the unmatched twins (new files to Luma) wait for a header read: moved files are not read again.
+        assert rows[str(music / "renamed.mp3")]["title"] == "First Song", "tags are kept"
+        assert all(job[5] == "twin.mp4" for job in lib.pending), ("tags are not read again", lib.pending)
         assert thumbs(beach2) and not thumbs(beach), "thumbnails follow"
         twin3 = next(f for f, r in app.files.items() if r[0].endswith(os.path.join("Three", "twin.mp4")))
         assert not lib.isFavorite(twin3), "ambiguous twins are never matched"
@@ -760,11 +762,101 @@ def phase_4():
     assert sum(len(t) for _, t in docread.extract(big)) <= docread.MAX_CHARS
 
     print("Phase 4 readers OK:", len(expected), "types read, refusals clean, files never held")
+    check_previews(folder, files)
+    check_opener(folder, files)
     check_text_index(folder, files)
     before.pop("notes.txt")                                  # the test edits this one itself
     after = {n: hashlib.sha256(p.read_bytes()).hexdigest() for n, p in files.items() if n in before}
     assert before == after, "documents are never changed"
     check_reading_places()
+
+
+def check_previews(folder, files):
+    """docread.preview: the structure the viewer draws, with the same refusals and limits as extract."""
+    import docfixtures
+    import docread
+    p = docread.preview
+    doc = p(files["report.docx"])
+    assert doc["kind"] == "flow" and doc["note"] == ""
+    assert doc["blocks"][0] == {"t": "h", "level": 1, "text": "Quarterly report"}
+    assert {"t": "h", "level": 2, "text": "Outlook nightjar"} in doc["blocks"]      # style named in styles.xml
+    assert {"t": "table", "rows": [["Alpha", "Beta"]]} in doc["blocks"]
+    assert any(b["t"] == "p" and "café" in b["text"] for b in doc["blocks"])
+    book = p(files["book.epub"])
+    assert [b["text"] for b in book["blocks"] if b["t"] == "h"] == ["Chapter one", "Chapter two"]
+    assert p(files["garden.odt"])["blocks"][0] == {"t": "h", "level": 1, "text": "Garden plan"}
+    assert p(files["menu.rtf"])["kind"] == "flow"
+
+    budget = p(files["budget.xlsx"])
+    assert [s["name"] for s in budget["sheets"]] == ["Budget", "Notes"]          # workbook order
+    rows = budget["sheets"][0]["rows"]
+    assert rows[1][:2] == ["Northwind", "4200"] and rows[3] == ["", "", "2026-01-01"], rows   # cell places, dates
+    assert budget["sheets"][0]["widths"] == [9, 7, 10]
+    assert p(files["stock.ods"])["sheets"][0]["rows"] == [["Walnut"]]
+    table = p(files["table.csv"])["sheets"][0]
+    assert table["rows"] == [["name", "amount"], ["kumquat", "3"]] and not table["more"]
+
+    deck = p(files["deck.pptx"])["slides"]
+    assert [s["title"] for s in deck] == ["Welcome aboard", "Roadmap pelican", "Questions"]   # presentation order
+    assert deck[1]["notes"] == "Speaker reminder tangerine" and deck[0]["notes"] == ""
+    talk = p(files["talk.odp"])["slides"]
+    assert talk[1]["body"] == ["Closing harbor"] and talk[1]["notes"] == "Remember the ferry"
+
+    old = p(files["minutes.doc"])
+    assert old["kind"] == "text" and "orchard" in old["text"] and old["note"].startswith("Old Office format")
+    assert p(files["readme.md"])["text"].startswith("# Heading")
+    for name, words in (("random.docx", "damaged"), ("bomb.docx", "archive too large"),
+                        ("entity.xlsx", "DOCTYPE"), ("empty.txt", "empty"), ("huge.txt", "Too big"),
+                        ("script.js", "No preview")):
+        out = p(files[name])
+        assert out["kind"] == "error" and words in out["note"], (name, out)
+
+    # Limits: rows, columns, slides and blocks are capped and say so.
+    big = folder / "big.csv"
+    big.write_text("\n".join(",".join(f"r{r}c{c}" for c in range(60)) for r in range(300)), encoding="utf8")
+    grid = p(big)["sheets"][0]
+    assert len(grid["rows"]) == docread.SHEET_ROWS and len(grid["rows"][0]) == docread.SHEET_COLS and grid["more"]
+    long_doc = folder / "long.docx"
+    docfixtures.docx(long_doc, paragraphs=("Long",) + tuple(f"Line {i}" for i in range(docread.MAX_BLOCKS + 50)))
+    flow = p(long_doc)
+    assert len(flow["blocks"]) == docread.MAX_BLOCKS and flow["note"]
+    big.unlink()
+    long_doc.unlink()
+    print("Phase 4 previews OK: headings, tables, sheets with dates, slides with notes, refusals and limits")
+
+
+def check_opener(folder, files):
+    """Open in app: documents only, refused when they visibly carry code, and asked again just before."""
+    import zipfile
+    import opener
+    for name in ("report.docx", "budget.xlsx", "deck.pptx", "garden.odt", "talk.odp", "book.epub",
+                 "menu.rtf", "three.pdf", "minutes.doc", "notes.txt", "table.csv"):
+        ok, kind, reason = opener.check(files[name])
+        assert ok and kind and not reason, (name, reason)
+    assert opener.check(files["report.docx"])[1] == "Word document"
+    assert not opener.check(files["script.js"])[0]
+    bad = {}
+    bad["macro.docx"] = folder / "macro.docx"
+    with zipfile.ZipFile(files["report.docx"]) as src, zipfile.ZipFile(bad["macro.docx"], "w") as z:
+        for n in src.namelist():
+            z.writestr(n, src.read(n))
+        z.writestr("word/vbaProject.bin", b"\0" * 64)
+    bad["basic.odt"] = folder / "basic.odt"
+    with zipfile.ZipFile(files["garden.odt"]) as src, zipfile.ZipFile(bad["basic.odt"], "w") as z:
+        for n in src.namelist():
+            z.writestr(n, src.read(n))
+        z.writestr("Basic/Standard/Module1.xml", "<x/>")
+    bad["macro.xls"] = folder / "macro.xls"
+    bad["macro.xls"].write_bytes(b"\xd0\xcf\x11\xe0" + b"\0" * 100 + "_VBA_PROJECT_CUR".encode("utf-16-le") + b"\0" * 100)
+    bad["script.pdf"] = folder / "script.pdf"
+    bad["script.pdf"].write_bytes(files["three.pdf"].read_bytes().replace(b"/Type /Catalog", b"/Type /Catalog /OpenAction << /S /JavaScript /JS (app.alert(1)) >>"))
+    bad["object.rtf"] = folder / "object.rtf"
+    bad["object.rtf"].write_bytes(b"{\\rtf1 Hello {\\object\\objemb {\\*\\objdata 0105}}}")
+    for name, path in bad.items():
+        ok, _, reason = opener.check(path)
+        assert not ok and reason, name
+        path.unlink()
+    print("Phase 4 open in app OK: documents allowed, macros, scripts, embedded objects and other types refused")
 
 
 def check_reading_places():
@@ -785,10 +877,10 @@ def check_reading_places():
             INSERT INTO favorites VALUES ('abc', 1); INSERT INTO queue VALUES (0, 0, 'q');
             PRAGMA user_version = 2;""")
     db.close()
-    assert SCHEMA == 3
+    assert SCHEMA >= 3
     for _ in range(2):
         a = Activity(old)
-        assert a.favorites() == ["abc"] and a.db.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert a.favorites() == ["abc"] and a.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA
         a.close()
     with sqlite3.connect(home / "activity.db.bak-2") as db:
         assert db.execute("PRAGMA user_version").fetchone()[0] == 2
@@ -998,6 +1090,364 @@ def check_text_search(lib, folder, read_all):
     assert textindex.parse('cafe "big deal" bud') == [(["cafe"], False), (["big", "deal"], False), (["bud"], True)]
     assert textindex.fts_query(textindex.parse('x" OR "y')) == '"x" "OR" "y"*'
     print("Phase 4 search OK: content hits after names, where labels, filters, safe queries and snippets")
+
+
+def course_tree(root):
+    """A generated library of courses: modules, numbered lessons, two courses under one plain folder, a movie,
+    a folder with too few lessons, and documents as resources. Lessons are short real clips when ffmpeg is
+    installed (so their lengths can be read), otherwise a few bytes."""
+    import shutil
+    import subprocess
+    import docfixtures
+    clips = {}
+    for ext in ("mp4", "mkv"):
+        clip = root.parent / f"clip.{ext}"
+        if shutil.which("ffmpeg") and not clip.exists():
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                            "testsrc=duration=6:size=96x64:rate=8", str(clip)], check=True)
+        clips[ext] = clip.read_bytes() if clip.exists() else ext.encode() * 8
+    layout = {
+        "Learning/Python course/Module 1": ["Lesson 1.mp4", "Lesson 2.mp4", "Lesson 10.mp4"],
+        "Learning/Python course/Module 2": ["Lesson 11.mp4", "Lesson 12.mkv"],
+        "Learning/Python course/Module 10": ["Lesson 20.mp4"],
+        "Learning/Rust basics": ["01 Intro.mp4", "02 Ownership.mp4", "03 Borrowing.mp4"],
+        "Learning/Two clips": ["a lesson.mp4", "b lesson.mp4"],
+        "Study/Go": ["Lesson 1.mp4", "Lesson 2.mp4", "Lesson 3.mp4"],
+        "Study/Spanish/Week 1": ["Lesson 1.mp4", "Lesson 2.mp4"],
+        "Study/Spanish/Week 2": ["Lesson 3.mp4"],
+        "Movies": ["Film.mp4"],
+    }
+    for folder, names in layout.items():
+        (root / folder).mkdir(parents=True, exist_ok=True)
+        for name in names:
+            (root / folder / name).write_bytes(clips[name.rsplit(".", 1)[1]])
+    docfixtures.pdf(root / "Learning/Python course/Notes.pdf", pages=("Python notes",))
+    (root / "Learning/Python course/Module 1/cheatsheet.txt").write_text("print, len, range", encoding="utf8")
+    return clips["mp4"][:4] != b"mp4m"                      # True when lessons are real clips
+
+
+def phase_5():
+    """Courses: detection, order, next lesson, progress, overrides that follow renames, durations."""
+    import json
+    import shutil
+    import sqlite3
+    import courses
+    import meta
+    p5 = use_profile("Phase5") / "Library"
+    timed = course_tree(p5)
+    app.state["roots"] = [str(p5)]
+    app.scan(app.state["roots"])
+    lib = Library()
+    lib.refresh()
+    wait(lambda: not lib.reader.busy and not lib.pending, "metadata reader", 30)
+
+    def found():
+        return courses.detect(lib.pools["Videos"], lib.pools["Documents"], app.state["roots"], app.state.get("courses"))
+
+    def by_name():
+        return {c["name"]: c for c in found()}
+
+    cs = by_name()
+    assert sorted(cs) == ["Go", "Python course", "Rust basics", "Spanish"], sorted(cs)   # not Two clips, not Movies
+    py = cs["Python course"]
+    assert [i["name"] for i in py["lessons"]] == ["Lesson 1.mp4", "Lesson 2.mp4", "Lesson 10.mp4", "Lesson 11.mp4",
+                                                 "Lesson 12.mkv", "Lesson 20.mp4"]       # Module 2 before Module 10
+    assert [s["name"] for s in py["sections"]] == ["Module 1", "Module 2", "Module 10"]
+    assert sorted(i["name"] for i in py["resources"]) == ["Notes.pdf", "cheatsheet.txt"]
+    assert [s["name"] for s in cs["Spanish"]["sections"]] == ["Week 1", "Week 2"]
+    assert cs["Rust basics"]["sections"][0]["name"] == ""                                # lessons at the root
+
+    # Durations from MP4 and MKV headers, read in the background.
+    if timed:
+        assert all(i["duration"] == 6000 for i in py["lessons"]), [i["duration"] for i in py["lessons"]]
+    else:
+        print("SKIPPED: ffmpeg is not installed, so lesson lengths from headers are not checked")
+
+    # Progress and the next lesson.
+    fid = [i["fid"] for i in py["lessons"]]
+    progress = {}
+    assert courses.next_lesson(py, progress)["fid"] == fid[0]
+    progress[fid[0]] = (6000, 6000, 1, 100)
+    progress[fid[1]] = (6000, 6000, 1, 101)
+    assert courses.next_lesson(py, progress)["fid"] == fid[2]                           # after the last finished
+    progress[fid[3]] = (20_000, 60_000, 0, 50)
+    assert courses.next_lesson(py, progress)["fid"] == fid[3]                           # the one in progress wins
+    progress[fid[3]] = (60_000, 60_000, 1, 102)
+    assert courses.next_lesson(py, progress)["fid"] == fid[4]                           # across modules
+    assert courses.lesson_after(py, fid[2])["fid"] == fid[3] and courses.lesson_after(py, fid[5]) is None
+    info = courses.summary(py, progress)
+    assert info["lessons"] == 6 and info["done"] == 3 and abs(info["fraction"] - 0.5) < 1e-9
+    if timed:
+        assert info["timed"] and info["remaining"] == 3 * 6000, info
+    for f in fid:
+        progress[f] = (1, 1, 1, 1)
+    assert courses.next_lesson(py, progress) is None
+    lib.activity.set_finished(fid[:2], True)
+    assert {f for f, row in lib.activity.lessons().items() if row[2]} == set(fid[:2])
+    lib.activity.set_finished(fid[:1], False)
+    assert set(lib.activity.lessons()) == {fid[1]}
+
+    # What the window shows: course cards, the course page, Keep learning, next lesson, speed, mark watched.
+    cards = {c["name"]: c for c in lib.courses("")}
+    assert sorted(cards) == ["Go", "Python course", "Rust basics", "Spanish"]
+    assert [c["name"] for c in lib.courses("rust")] == ["Rust basics"]
+    card = cards["Python course"]
+    assert card["lessons"] == 6 and card["done"] == 1 and card["next"]["fid"] == fid[2] and card["nextIndex"] == 2
+    assert card["sections"] == 3 and card["resources"] == 2 and card["speed"] == 1.0
+    page = lib.query("Videos", "", "", "", ":course:" + card["id"], 0, 60)
+    assert [r["fid"] for r in page["rows"]] == fid and page["total"] == 6
+    assert [r["label"] for r in page["rows"]] == ["Module 1"] * 3 + ["Module 2"] * 2 + ["Module 10"]
+    assert page["rows"][1]["progress"] == 1.0, "finished lessons show a full bar on the course page"
+    info = lib.courseInfo(card["id"])
+    assert info["sectionNames"] == ["Module 1", "Module 2", "Module 10"] and len(info["resourceRows"]) == 2
+    assert lib.nextInFolder(fid[2])["fid"] == fid[3], "Up next follows the course across sections"
+    assert lib.nextInFolder(fid[5]) == {}
+    film = next(i for i in lib.pools["Videos"] if i["name"] == "Film.mp4")
+    assert lib.courseOf(film["fid"]) == {} and lib.courseOf(fid[0])["name"] == "Python course"
+    shelf = next(s for s in lib.shelves() if s["key"] == "learning")
+    assert shelf["filter"] == ":courses" and shelf["rows"][0]["title"] == "Python course", [r["title"] for r in shelf["rows"]]
+    assert shelf["rows"][0]["fid"] == fid[2] and "1 of 6 lessons" in shelf["rows"][0]["courseLine"]
+    lib.markWatched(card["id"], "Module 1", True)
+    assert {f for f, row in lib.activity.lessons().items() if row[2]} == set(fid[:3])
+    assert lib.courses("python")[0]["next"]["fid"] == fid[3]
+    lib.markWatched(card["id"], fid[3], True)                                 # one lesson by its id
+    lib.markWatched(card["id"], "*", False)
+    assert not lib.activity.lessons()
+    lib.setCourseSpeed(fid[4], 1.5)
+    assert lib.courseOf(fid[0])["speed"] == 1.5 and lib.courses("python")[0]["speed"] == 1.5
+    lib.setCourseSpeed(film["fid"], 2.0)                                       # not a lesson: nothing saved
+    assert list(app.state["courses"]["speed"].values()) == [1.5]
+    lib.setCourseSpeed(fid[0], 1.0)
+    assert "speed" not in app.state["courses"]
+    assert lib.courseChange("make", "C:\\Elsewhere", "") == "That folder is not in your library."
+    two = str(p5 / "Learning" / "Two clips")
+    assert lib.courseChange("make", two, "") == "" and "Two clips" in {c["name"] for c in lib.courses("")}
+    assert lib.courseChange("name", two, "  Pair  ") == "" and "Pair" in {c["name"] for c in lib.courses("")}
+    assert lib.courseChange("name", two, "") == "" and "Two clips" in {c["name"] for c in lib.courses("")}
+    assert lib.courseChange("unmake", two, "") == "" and "Two clips" not in {c["name"] for c in lib.courses("")}
+    go = str(p5 / "Study" / "Go")
+    assert lib.courseChange("not", go, "") == "" and "Go" not in {c["name"] for c in lib.courses("")}
+    assert lib.courseChange("make", go, "") == "" and "Go" in {c["name"] for c in lib.courses("")}   # make undoes not
+    assert lib.courseChange("unmake", go, "") == "" and lib.courseChange("bogus", go, "") == "Unknown change."
+    assert app.state.get("courses", {}) == {}, app.state.get("courses")
+    assert json.loads(app.config.read_text("utf8")).get("courses", {}) == {}
+
+    # Overrides: make, not, rename, speed; a course inside a made course joins it.
+    learning = str(p5 / "Learning")
+    app.state["courses"] = {"add": [str(p5 / "Learning" / "Two clips")], "not": [str(p5 / "Study" / "Go")],
+                            "names": {str(p5 / "Learning" / "Python course"): "Python 101"},
+                            "speed": {str(p5 / "Learning" / "Python course"): 1.5}}
+    cs = by_name()
+    assert sorted(cs) == ["Python 101", "Rust basics", "Spanish", "Two clips"], sorted(cs)
+    assert cs["Two clips"]["custom"] and len(cs["Two clips"]["lessons"]) == 2
+    app.state["courses"]["add"].append(learning)
+    assert sorted(by_name()) == ["Learning"] + ["Spanish"], sorted(by_name())          # Go is still refused
+    app.state["courses"]["add"].remove(learning)
+
+    # Renaming a course folder keeps its overrides; moving one file out does not rename the folder.
+    os.rename(p5 / "Learning" / "Python course", p5 / "Learning" / "Python 3")
+    app.scan(app.state["roots"])
+    lib.refresh()
+    new_root = str(p5 / "Learning" / "Python 3")
+    assert app.state["courses"]["names"] == {new_root: "Python 101"}, app.state["courses"]
+    assert app.state["courses"]["speed"] == {new_root: 1.5}
+    assert "Python 101" in by_name()
+    saved = json.loads(app.config.read_text("utf8"))
+    assert saved["courses"]["names"] == {new_root: "Python 101"}, "library.json is saved with the new path"
+    (p5 / "Learning" / "Rust basics" / "Misc").mkdir()
+    os.rename(p5 / "Learning" / "Rust basics" / "03 Borrowing.mp4", p5 / "Learning" / "Rust basics" / "Misc" / "03 Borrowing.mp4")
+    app.state["courses"]["names"][str(p5 / "Learning" / "Rust basics")] = "Rust"
+    app.scan(app.state["roots"])
+    lib.refresh()
+    assert app.state["courses"]["names"].get(str(p5 / "Learning" / "Rust basics")) == "Rust"
+    moves = courses.folder_moves([(r"D:\A\Old\x.mp4", r"D:\A\New\x.mp4"), (r"D:\A\y.mp4", r"D:\A\z.mp4")],
+                                 exists=lambda p: p.endswith("New"))
+    assert moves == {r"D:\A\Old": r"D:\A\New"}, moves
+    assert courses.rewrite(r"D:\A\Old\Sub", moves) == r"D:\A\New\Sub" and courses.rewrite(r"D:\A\Older", moves) == r"D:\A\Older"
+    check_marks(lib, p5, found)
+    check_rules(lib, p5, found)
+    lib.shutdown()
+    check_marks_upgrade()
+
+    # meta.db 1 -> 2 gains durations and keeps the tags it had.
+    home = use_profile("Phase5 meta") / "LumaLocal"
+    with sqlite3.connect(home / "meta.db") as db:
+        db.execute("create table meta(fid text primary key, size integer, modified real, taken real, width integer, "
+                   "height integer, camera text, title text, artist text, album text, albumartist text, track integer, "
+                   "disc integer, year integer, art text) without rowid")
+        db.execute("insert into meta(fid, size, modified, title) values ('song', 1, 1, 'Kept title')")
+        db.execute("pragma user_version=1")
+    db.close()
+    m = meta.Meta(home / "meta.db")
+    assert m.load()["song"]["title"] == "Kept title" and m.load()["song"]["duration"] is None
+    m.save([{"fid": "clip", "size": 1, "modified": 1, "duration": 6000}])
+    assert m.load()["clip"]["duration"] == 6000
+    m.close()
+    shutil.rmtree(home.parent, ignore_errors=True)
+    print("Phase 5 courses OK: detection, roots, order, sections, resources, durations, next lesson, progress,"
+          " overrides, renames")
+
+
+def check_marks(lib, p5, found):
+    """Bookmarks and notes: add, list, edit, delete, search, follow renames, survive a restart, export."""
+    course = next(c for c in found() if c["name"] == "Python 101")
+    first, second = course["lessons"][0], course["lessons"][1]
+    a, b = first["fid"], second["fid"]
+    note = lib.addMark("note", a, 65000, "  Closures capture variables\nsecond line  ")
+    mark = lib.addMark("bookmark", a, 5000, "")
+    assert note and mark
+    assert lib.addMark("note", a, 1000, "   ") == 0 and lib.addMark("bookmark", "missing", 1, "") == 0
+    assert lib.addMark("other", a, 1, "x") == 0 and lib.addMark("bookmark", a, -5, "") == 0
+    rows = lib.marks(a)
+    assert [(r["kind"], r["ms"], r["time"]) for r in rows] == [("bookmark", 5000, "0:05"), ("note", 65000, "1:05")], rows
+    assert rows[1]["text"] == "Closures capture variables\nsecond line"
+    lib.addMark("note", b, 3_725_000, "Généricité and traits")
+
+    hits = lib.query("Videos", "closures", "", "", "", 0, 60)["rows"]
+    assert [r["fid"] for r in hits] == [a] and hits[0]["where"] == "Note 1:05" and hits[0]["at"] == 65000, hits
+    assert "<b>" in hits[0]["snippet"] and "Closures" in hits[0]["snippet"]
+    hits = lib.query("Home", "genericite", "", "", "", 0, 60)["rows"]         # accents do not matter
+    assert [r["fid"] for r in hits] == [b] and hits[0]["where"] == "Note 1:02:05", hits
+    assert not lib.query("Documents", "closures", "", "", "", 0, 60)["rows"]
+    lib.query("Videos", "NEAR( AND", "", "", "", 0, 60)
+
+    assert lib.editNote(note, "Closures keep their scope") and lib.marks(a)[1]["text"] == "Closures keep their scope"
+    assert not lib.query("Videos", "capture", "", "", "", 0, 60)["rows"]     # the index follows edits
+    assert lib.query("Videos", "scope", "", "", "", 0, 60)["rows"]
+
+    text = lib.notesMarkdown(course["id"])
+    assert text.startswith("# Python 101\n") and "## Module 1" in text and "### Lesson 1" in text, text
+    assert "- [1:05] Closures keep their scope" in text and "- [1:02:05] Généricité and traits" in text, text
+    assert "0:05" not in text, "bookmarks are not exported"
+    out = BASE / "Phase5 export" / "notes.md"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    from PySide6.QtCore import QUrl
+    assert lib.exportNotes(course["id"], QUrl.fromLocalFile(str(out))) == ""
+    assert out.read_text("utf-8") == text
+    assert lib.exportNotes(course["id"], QUrl("https://example.com/x.md")) == "Choose a file to save to."
+    assert lib.exportNotes("nope", QUrl.fromLocalFile(str(out))) == "This course has no notes yet."
+    assert lib.exportNotes(course["id"], QUrl.fromLocalFile(str(BASE / "missing dir" / "x.md"))).startswith("Luma could not")
+
+    # A renamed video keeps its marks; they survive a restart.
+    old = first["path"]
+    os.rename(old, old[:-4] + " (intro).mp4")
+    app.scan(app.state["roots"])
+    lib.refresh()
+    moved = next(c for c in found() if c["name"] == "Python 101")["lessons"][0]
+    assert moved["fid"] != a and moved["name"] == "Lesson 1 (intro).mp4"
+    assert [r["kind"] for r in lib.marks(moved["fid"])] == ["bookmark", "note"] and not lib.marks(a)
+    assert [r["fid"] for r in lib.query("Videos", "scope", "", "", "", 0, 60)["rows"]] == [moved["fid"]]
+    lib.activity.close()
+    from activity import Activity
+    lib.activity = Activity(app.home / "activity.db")
+    assert len(lib.marks(moved["fid"])) == 2
+    assert lib.deleteMark("bookmark", mark) and [r["kind"] for r in lib.marks(moved["fid"])] == ["note"]
+    assert lib.editNote(note, "") and not lib.marks(moved["fid"])          # empty text deletes a note
+    assert not lib.query("Videos", "scope", "", "", "", 0, 60)["rows"]
+    print("Phase 5 marks OK: bookmarks and notes saved, searched, edited, deleted, exported, kept across renames")
+
+
+def check_rules(lib, p5, found):
+    """Folder label rules: deepest rule wins, a file's own label wins over rules, Undo, renames; topics."""
+    import json
+    import courses
+    def label(rel):
+        path = os.path.normcase(str(p5 / rel))
+        return next(i["label"] for i in lib.by_id.values() if os.path.normcase(i["path"]) == path)
+    def fid(rel):
+        path = os.path.normcase(str(p5 / rel))
+        return next(f for f, i in lib.by_id.items() if os.path.normcase(i["path"]) == path)
+    movies, learning = str(p5 / "Movies"), str(p5 / "Learning")
+    assert label("Movies/Film.mp4") == "Movies"
+    assert lib.folderLabel(movies, "Knowledge & Learning") == {"error": "", "previous": ""}
+    assert label("Movies/Film.mp4") == "Knowledge & Learning" and lib.folderRule(movies) == "Knowledge & Learning"
+    assert json.loads(app.config.read_text("utf8"))["rules"] == {movies: "Knowledge & Learning"}
+    assert lib.folderLabel(movies, "Movies")["previous"] == "Knowledge & Learning"       # Undo restores this
+    assert lib.folderLabel(movies, "")["previous"] == "Movies" and label("Movies/Film.mp4") == "Movies"
+    assert "rules" not in app.state and lib.folderRule(movies) == ""
+    assert lib.folderLabel("C:\\Elsewhere", "Movies")["error"] == "That folder is not in your library."
+    assert lib.folderLabel(movies, "Bogus")["error"] == "Unknown label." and "rules" not in app.state
+
+    # A file's own label beats a folder rule; the deepest rule wins; rules decide which folders are courses.
+    assert not lib.change("label", "Movies", fid("Learning/Rust basics/01 Intro.mp4"))
+    assert lib.folderLabel(learning, "Unsorted")["error"] == ""
+    assert lib.folderLabel(str(p5 / "Learning" / "Python 3"), "Knowledge & Learning")["error"] == ""
+    assert label("Learning/Rust basics/01 Intro.mp4") == "Movies"
+    assert label("Learning/Rust basics/02 Ownership.mp4") == "Unsorted"
+    assert label("Learning/Python 3/Module 1/Lesson 2.mp4") == "Knowledge & Learning"
+    names = {c["name"] for c in found()}
+    assert "Python 101" in names and "Rust basics" not in names, names
+    assert {c["name"] for c in lib.courses("")} == names, "the Courses view sees rule changes at once"
+    lib.folderLabel(str(p5 / "Learning" / "Python 3"), "")
+    lib.folderLabel(learning, "")
+    lib.change("label", "", fid("Learning/Rust basics/01 Intro.mp4"))
+    assert label("Learning/Rust basics/02 Ownership.mp4") == "Knowledge & Learning"
+
+    # A picture label on a video folder is kept but changes no video.
+    assert lib.folderLabel(movies, "Screenshots")["error"] == "" and label("Movies/Film.mp4") == "Movies"
+    lib.folderLabel(movies, "")
+
+    # Rules follow a folder rename.
+    lib.folderLabel(movies, "Knowledge & Learning")
+    os.rename(p5 / "Movies", p5 / "Films")
+    app.scan(app.state["roots"])
+    lib.refresh()
+    films = str(p5 / "Films")
+    assert app.state["rules"] == {films: "Knowledge & Learning"}, app.state.get("rules")
+    assert label("Films/Film.mp4") == "Knowledge & Learning"
+    lib.folderLabel(films, "")
+
+    # Topics come from course and folder names, with whole-word matching, and can be extended.
+    def topics(name, root="D:\\Courses\\x", extra=None):
+        return courses.topics_of({"name": name, "root": root}, extra)
+    assert topics("Python 101", str(p5 / "Learning" / "Python 3")) == ["Programming"]
+    assert topics("Agents with LLMs") == ["AI"] and topics("Maintaining a garden") == []
+    assert topics("Deep learning in PyTorch") == ["Machine learning"]
+    assert topics("C++ primer") == ["Programming"] and topics("Good habits") == []
+    assert topics("Nifty options strategies") == ["Finance", "NSE/BSE"]
+    assert topics("Week 1", "D:\\Courses\\AWS Solutions Architect") == ["Cloud"]
+    assert topics("Spanish") == [] and topics("Spanish", extra={"Languages": ["spanish"]}) == ["Languages"]
+    assert topics("Unity shaders", extra={"Game development": ["shaders"], "": ["x"], "Bad": "notalist"}) == ["Game development"]
+    card = next(c for c in lib.courses("") if c["name"] == "Python 101")
+    assert card["topics"] == ["Programming"], card
+    app.state["topics"] = {"Languages": ["spanish"]}
+    assert next(c for c in lib.courses("") if c["name"] == "Spanish")["topics"] == ["Languages"]
+    del app.state["topics"]
+    print("Phase 5 rules OK: folder labels, own labels win, deepest rule wins, Undo, renames; topics")
+
+
+def check_marks_upgrade():
+    """activity.db 3 -> 4 keeps a backup and the data."""
+    import sqlite3
+    from activity import Activity, SCHEMA
+    home = use_profile("Phase5 activity") / "LumaLocal"
+    old = home / "activity.db"
+    with sqlite3.connect(old) as db:
+        db.executescript("""CREATE TABLE progress(fid TEXT PRIMARY KEY, position INTEGER NOT NULL,
+            duration INTEGER NOT NULL, updated INTEGER NOT NULL, finished INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+            CREATE TABLE plays(fid TEXT PRIMARY KEY, count INTEGER NOT NULL, last INTEGER NOT NULL) WITHOUT ROWID;
+            CREATE TABLE favorites(fid TEXT PRIMARY KEY, added INTEGER NOT NULL) WITHOUT ROWID;
+            CREATE TABLE queue(kind INTEGER NOT NULL, pos INTEGER NOT NULL, fid TEXT NOT NULL,
+                PRIMARY KEY(kind, pos)) WITHOUT ROWID;
+            CREATE TABLE queue_place(id INTEGER PRIMARY KEY CHECK(id = 0), current INTEGER NOT NULL,
+                position INTEGER NOT NULL);
+            CREATE TABLE reading(fid TEXT PRIMARY KEY, page INTEGER NOT NULL, pages INTEGER NOT NULL,
+                updated INTEGER NOT NULL) WITHOUT ROWID;
+            INSERT INTO favorites VALUES ('abc', 1); INSERT INTO reading VALUES ('doc', 4, 10, 1);
+            PRAGMA user_version = 3;""")
+    db.close()
+    assert SCHEMA == 4
+    for _ in range(2):
+        a = Activity(old)
+        assert a.favorites() == ["abc"] and a.reading_at("doc") == 4
+        assert a.db.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert a.add_mark("note", "v", 1000, "hello world") and a.search_notes('"hello"*')
+        a.close()
+    with sqlite3.connect(home / "activity.db.bak-3") as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert db.execute("SELECT count(*) FROM sqlite_master WHERE name = 'notes'").fetchone()[0] == 0
+    db.close()
+    print("Phase 5 activity upgrade OK: backup kept, data kept, notes searchable")
 
 
 PHASES = {name[6:]: fn for name, fn in globals().items() if name.startswith("phase_") and callable(fn)}

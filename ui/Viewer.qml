@@ -26,7 +26,10 @@ Panel {
     function step(d) { stepViewer(d) }
     Shortcut { sequence:"]"; enabled:viewer.playingVideo; onActivated:nudgeSpeed(1) }
     Shortcut { sequence:"["; enabled:viewer.playingVideo; onActivated:nudgeSpeed(-1) }
-    Shortcut { sequence:"N"; enabled:viewer.playingVideo && nextVideo()>=0; onActivated:playNextVideo() }
+    Shortcut { sequence:"N"; enabled:viewer.playingVideo && !marks.typing && nextVideo()>=0; onActivated:playNextVideo() }
+    Shortcut { sequence:"B"; enabled:viewer.playingVideo && !marks.typing; onActivated:marks.bookmark() }
+    Shortcut { sequence:"Shift+N"; enabled:viewer.playingVideo && !marks.typing; onActivated:marks.startNote() }
+    readonly property alias marks: marks
     Shortcut { sequence:"L"; enabled:viewer.opened; onActivated:toggleFavorite(file) }
     Shortcut { sequence:"P"; enabled:viewer.showingPicture; onActivated:setSlideshow(!slideshow) }
     Shortcut { sequence:"R"; enabled:viewer.showingPicture; onActivated:zoomer.rotate(90) }
@@ -72,6 +75,14 @@ Panel {
                 symbol:file.fav?"\uEB52":"\uEB51"; hint:file.fav?"Remove from Favorites  (L)":"Add to Favorites  (L)"
                 contentItem:Glyph { text:parent.symbol; color:file.fav?"#ff6b8b":"#f5f7fa"; horizontalAlignment:Text.AlignHCenter; verticalAlignment:Text.AlignVCenter }
                 onClicked:toggleFavorite(file)
+            }
+            ActionButton {
+                objectName:"openExternal"; text:"Open in app"; visible:file.section==="Documents"
+                onClicked:{
+                    let c=library.openCheck(file.fid||"")
+                    if (c.ok) openAsk.ask(file.fid, file.name||file.title||"", c.kind)
+                    else notice(c.reason)
+                }
             }
             ActionButton { text:"Show in folder"; onClicked:{let e=library.reveal(file.fid||""); if(e)notice(e)} }
             ActionButton { text:"Copy path"; onClicked:{library.copy(file.path);notice("Path copied")} }
@@ -211,6 +222,16 @@ Panel {
                     }
                 }
             }
+            MarksPanel {
+                id:marks
+                visible:false
+                anchors { right:parent.right; top:parent.top; bottom:parent.bottom; margins:12 }
+                width:Math.min(340, parent.width*0.45)
+                fid:viewer.playingVideo?(file.fid||""):""
+                player:video
+                onSaid:(text)=>notice(text)
+                onFidChanged:if (!fid) visible=false
+            }
             // The reader exists only while a PDF is open: Qt keeps a PDF file locked until its document object
             // is destroyed, and a locked file could not be renamed or deleted while Luma runs.
             Loader {
@@ -230,9 +251,14 @@ Panel {
                 visible:(photo.visible && photo.status===Image.Error) || (screen.visible && video.error!==MediaPlayer.NoError) || (file.ext==="pdf" && !!pdfLoader.item && pdfLoader.item.document.status===PdfDocument.Error)
                 text:"Unsupported or unreadable file. Copy its path to open locally."
             }
-            ScrollView {
-                anchors.fill:parent; visible:file.section==="Documents" && file.ext!=="pdf"
-                TextArea { readOnly:true; textFormat:TextEdit.PlainText; wrapMode:TextEdit.Wrap; text:file.section==="Documents" && file.ext!=="pdf"?library.preview(file.fid):"" }
+            Loader {
+                id:docLoader; anchors.fill:parent
+                active:viewer.visible && file.section==="Documents" && file.ext!=="pdf"
+                sourceComponent:DocPreview {
+                    objectName:"docPreview"
+                    fid:file.section==="Documents" && file.ext!=="pdf"?(file.fid||""):""
+                    hitWhere:file.snippet?(file.where||""):""
+                }
             }
             ColumnLayout {
                 anchors.centerIn:parent; visible:file.section==="Music"; spacing:16
@@ -283,6 +309,11 @@ Panel {
             Layout.margins:theater?12:0
             Transport { Layout.fillWidth:true; player:video }
             ToolButton {
+                objectName:"marksButton"; text:"\uE70B"; font.family:"Segoe MDL2 Assets"
+                Accessible.name:"Bookmarks and notes"; ToolTip.visible:hovered; ToolTip.text:"Bookmarks and notes  (B, Shift+N)"
+                checkable:true; checked:marks.visible; onClicked:marks.visible=!marks.visible
+            }
+            ToolButton {
                 text:video.playbackRate+"\u00d7"; font.weight:Font.DemiBold
                 Accessible.name:"Playback speed"; ToolTip.visible:hovered; ToolTip.text:"Speed  ( [  and  ] )"
                 onClicked:speedMenu.popup()
@@ -290,7 +321,7 @@ Panel {
                     id:speedMenu
                     Repeater {
                         model:speeds
-                        MenuItem { required property var modelData; text:modelData+"\u00d7"; checkable:true; checked:video.playbackRate===modelData; onTriggered:video.playbackRate=modelData }
+                        MenuItem { required property var modelData; text:modelData+"\u00d7"; checkable:true; checked:video.playbackRate===modelData; onTriggered:{ video.playbackRate=modelData; library.setCourseSpeed(file.fid||"", modelData) } }
                     }
                 }
             }
@@ -329,6 +360,31 @@ Panel {
                 model:["Automatic"].concat(info.sections[file.section]||[])
                 currentIndex:Math.max(0,model.indexOf(file.override))
                 onActivated:i=>{if(change("label",i?model[i]:"",file.fid))viewer.close()}
+            }
+        }
+    }
+    Panel {
+        id:openAsk; objectName:"openAsk"
+        property string fid:""
+        property string name:""
+        property string kind:""
+        title:"Open in another app?"
+        function ask(f, n, k) { fid=f; name=n; kind=k; open() }
+        contentItem:ColumnLayout {
+            spacing:14
+            Caption {
+                Layout.fillWidth:true; wrapMode:Text.Wrap; elide:Text.ElideNone; font.pixelSize:14
+                text:"\u201C"+openAsk.name+"\u201D will open in the app Windows uses for a "+openAsk.kind+". "
+                    +"Luma found no macros or scripts in it, but from there that app decides what the file can do. "
+                    +"Open only files you trust."
+            }
+            RowLayout {
+                Item { Layout.fillWidth:true }
+                ActionButton { text:"Cancel"; onClicked:openAsk.close() }
+                Primary {
+                    objectName:"openConfirm"; text:"Open"
+                    onClicked:{ openAsk.close(); let e=library.openExternally(openAsk.fid); if(e)notice(e) }
+                }
             }
         }
     }

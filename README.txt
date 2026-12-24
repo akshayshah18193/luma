@@ -1,4 +1,4 @@
-Luma Desktop 0.8.0  |  Windows x64
+Luma Desktop 0.10.0  |  Windows x64
 
 Extract the whole Windows ZIP and double-click Luma.exe. Keep _internal
 beside it. In the development folder, double-click Start.bat. Close any
@@ -58,6 +58,16 @@ background and cached in meta.db; neither file is needed to keep data.
 
 Typing on Home searches all four sections by path, title, artist and album. Press / to search. Use the
 format and sort controls or collection chips to narrow the results.
+Search also finds the words inside documents (PDF, Word, Excel,
+PowerPoint, OpenDocument, RTF, EPUB, text, and rough text from old .doc,
+.xls and .ppt files). Those matches arrive a moment after the name
+matches, below them, with the matching line and its page, slide or
+sheet. Document text is read in the background into text.db, beside
+library.json, at most 1 GB. Reading pauses during scans, tag reading and
+video, and Pause on its progress line holds it. Deleting text.db only
+means documents are read again. Files that are damaged, encrypted, over
+50 MB, too slow to read or built to trick a reader are skipped until
+they change. Nothing in a document is ever run.
 Dates indicate modification time. Recently added sorts by the date
 Luma first indexed each file. Change a video or picture category
 in the viewer and choose Automatic to reset it. Use left and right
@@ -103,12 +113,41 @@ start fresh. Moves found by a scan are kept in index.db until applied,
 so closing Luma at the wrong moment loses nothing.
 Upgrading to 0.8 copies activity.db to activity.db.bak-1 first. Luma 0.7
 cannot read the upgraded activity.db; restore the backup to go back.
+Upgrading to 0.9 copies it to activity.db.bak-2 first, for the same
+reason: 0.8 cannot read the new reading places. Upgrading to 0.10
+copies it to activity.db.bak-3 first; 0.9 cannot read bookmarks and notes.
+
+Folders of lessons become courses. Videos > Courses shows one card per
+course with progress, time left and the next lesson; topic chips filter
+them. A course page lists lessons by section, Continue plays the next
+lesson, and Mark watched works on a course, a section or one video. The
+card menu can make any folder a course; the course menu renames it,
+says it is not a course, or exports its notes. Up next follows course
+order, and playback speed is remembered per course. In a video, B adds
+a bookmark and Shift+N a note at the current time (Ctrl+Enter saves);
+the Bookmarks and notes panel jumps to them. Search also finds your
+notes and opens the video at the note. Export notes writes Markdown to
+a file you choose. Label this folder on a card labels a whole folder;
+your own per-file labels still win, and the notice offers Undo.
+
+PDFs open in Luma's reader: type a page number, zoom with the buttons,
+Ctrl+wheel or Ctrl+= / Ctrl+- / Ctrl+0, fit the width or the page, jump
+through the outline, and press Ctrl+F to find text (F3 and Shift+F3 step
+through matches). A PDF reopens where you left it, and Continue reading
+on Home lists PDFs read part-way. Word, OpenDocument, RTF and EPUB files
+show headings, paragraphs and tables; spreadsheets and CSV show a grid
+per sheet; presentations show one card per slide with notes. Open in
+app hands a document to the app Windows uses for its type after asking;
+files with macros, scripts, embedded objects or PDF JavaScript are
+refused. A PDF is held open only while it is shown.
 
 Limitations
-Some codecs, protected PDFs and older Office formats cannot be previewed.
-PDF pages are rendered locally without active links. Office files have
-limited text previews without formatting, macros or formula evaluation.
-Use Copy path for a trusted external application. Subtitles can be
+Some codecs and password-protected PDFs cannot be previewed. Old .doc,
+.xls and .ppt files show rough text only. PDF links stay inactive.
+Office previews show structure, not formatting: no fonts, colors,
+images, charts or formula evaluation (spreadsheets show saved values).
+Previews show the first 200 rows and 50 columns of a sheet. Scanned
+PDFs have no text to search until text recognition arrives. Subtitles can be
 embedded or .srt/.vtt files beside the video; ASS/SSA styling is not
 supported. Photo dates are read from JPEG and TIFF EXIF; HEIC, PNG and
 RAW files use name or file dates. Song tags cover MP3, FLAC, M4A, AAC
@@ -150,7 +189,9 @@ desktop interface offscreen and exercises the scanner, media and PDF.
 The third also covers index persistence, incremental rescans, offline
 drives, damaged index recovery, exclusions, scan pause, live folder
 watching (it writes into a temporary folder and waits for the notices),
-idle thumbnails, moved and renamed files, playlists and the saved queue.
+idle thumbnails, moved and renamed files, playlists and the saved queue,
+and the document readers, previews, text index, search inside documents,
+Open in app checks and reading places, with generated documents.
 It runs in phases, each in its own temporary profile; pass numbers to run
 some of them, such as test_upgrade.py 3.
 Install ffmpeg on PATH to include the synthetic video seek test.

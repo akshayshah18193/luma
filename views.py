@@ -7,12 +7,15 @@ from operator import itemgetter
 
 from PySide6.QtCore import Slot, QUrl, QAbstractListModel, QModelIndex, Qt, QByteArray
 
+import app
+import courses as course_rules
 import textindex
 from classify import natural
 
 FAVORITES = ":favorites"
 ALBUM = ":album:"
 ARTIST = ":artist:"
+COURSE = ":course:"
 TIMELINE_KIND, TIMELINE_TITLE, TIMELINE_SUB, TIMELINE_ITEMS, TIMELINE_YEAR = range(Qt.UserRole + 1, Qt.UserRole + 6)
 
 
@@ -78,6 +81,12 @@ class Timeline(QAbstractListModel):
         self.endResetModel()
 
 
+def clock(ms):
+    """12:34 or 1:02:03."""
+    s = int(ms) // 1000
+    return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+
+
 class Views:
     @Slot(str, result=QUrl)
     def cover(self, folder):
@@ -124,7 +133,8 @@ class Views:
             if hit and hit[2] is None:                    # snippets are made only for rows that are shown
                 hit[2] = textindex.page_snippet(self.texts, hit[1], self.inside_text)
             out.append(dict(i, fav=i["fid"] in favs, progress=progress.get(i["fid"], 0.0),
-                            where=hit[0] if hit else "", snippet=hit[2] if hit else ""))
+                            where=hit[0] if hit else "", snippet=hit[2] if hit else "",
+                            at=hit[3] if hit and len(hit) > 3 else 0))
         return out
 
     @Slot(str, str, str, str, str, int, int, result='QVariantMap')
@@ -139,6 +149,9 @@ class Views:
             key = playlist[len(ALBUM):]
             rows = sorted((i for i in self.pools["Music"] if i["akey"] == key),
                           key=lambda i: (i["disc"], i["track"] or 9999, self.natural(i["name"])))
+        elif playlist.startswith(COURSE):
+            course = self.course_by_id().get(playlist[len(COURSE):])
+            rows = list(course["lessons"]) if course else []
         elif playlist.startswith(ARTIST):
             name = playlist[len(ARTIST):].casefold()
             rows = sorted((i for i in self.pools["Music"] if name in (i["artist"].casefold(), i["albumartist"].casefold())),
@@ -167,9 +180,28 @@ class Views:
             rows = named
             if term and section in ("Home", "Documents") and not playlist:
                 rows = rows + self.inside_documents(term, section, label, ext, set(i["fid"] for i in rows))
+            if term and section in ("Home", "Videos") and not playlist:
+                rows = rows + self.note_hits(term, label, ext, set(i["fid"] for i in rows))
         self.results = rows
+        if playlist.startswith(COURSE) and playlist[len(COURSE):] in self.course_by_id():
+            return dict(rows=self.lesson_rows(self.course_by_id()[playlist[len(COURSE):]], rows[:limit]),
+                        total=len(rows), extensions=self.extensions[section], pending=False)
         return dict(rows=self.decorate(rows[:limit]), total=len(rows),
                     extensions=self.extensions[section], pending=self.content_pending)
+
+    def note_hits(self, term, label, ext, shown):
+        """Videos found by the words of a note, best note first, one row per video. Opening one seeks to the note."""
+        terms = textindex.parse(term)
+        out = []
+        for fid, ms, text in self.activity.search_notes(textindex.fts_query(terms)):
+            item = self.by_id.get(fid)
+            if (not item or fid in shown or item["section"] != "Videos" or (label and item["label"] != label)
+                    or (ext and item["ext"] != ext)):
+                continue
+            shown.add(fid)
+            self.inside[fid] = ["Note " + clock(ms), None, textindex.snippet(text, terms), ms]
+            out.append(item)
+        return out
 
     def inside_documents(self, term, section, label, ext, shown):
         """Documents that match only by their contents, best first, filtered like the name matches."""
@@ -262,16 +294,113 @@ class Views:
 
     @Slot(str, result='QVariantMap')
     def nextInFolder(self, fid):
-        """The next video in the same folder by natural name order, like the next episode or lesson."""
+        """The next lesson in course order (across sections), or the next video in the same folder by natural
+        name order, like the next episode."""
         item = self.by_id.get(fid)
         if not item or item["section"] != "Videos":
             return {}
+        course = self.course_of(fid)
+        if course:
+            after = course_rules.lesson_after(course, fid)
+            return self.decorate([after])[0] if after else {}
         siblings = sorted((i for i in self.pools["Videos"] if i["folder"] == item["folder"]),
                           key=lambda i: self.natural(i["name"]))
         for a, b in zip(siblings, siblings[1:]):
             if a is item:
                 return self.decorate([b])[0]
         return {}
+
+    # ------------------------------------------------------------ courses
+
+    def course_list(self):
+        """Courses found in the current library; worked out again only when the library or the overrides change."""
+        key = (id(self.snapshot), len(self.pools.get("Videos", ())), len(self.pools.get("Documents", ())),
+               repr(app.state.get("courses")), getattr(self, "course_epoch", 0))
+        cache = getattr(self, "course_cache", None)
+        if cache and cache[0] == key:
+            return cache[1]
+        found = course_rules.detect(self.pools.get("Videos", []), self.pools.get("Documents", []),
+                                    app.state["roots"], app.state.get("courses"))
+        self.course_cache = (key, found, {c["id"]: c for c in found},
+                             {i["fid"]: c for c in found for i in c["lessons"]})
+        return found
+
+    def course_by_id(self):
+        self.course_list()
+        return self.course_cache[2]
+
+    def course_of(self, fid):
+        self.course_list()
+        return self.course_cache[3].get(fid)
+
+    def course_card(self, course, lessons):
+        info = course_rules.summary(course, lessons)
+        upcoming = course_rules.next_lesson(course, lessons)
+        speed = (app.state.get("courses") or {}).get("speed", {})
+        return dict(info, id=course["id"], name=course["name"], root=course["root"], custom=course["custom"],
+                    topics=course_rules.topics_of(course, app.state.get("topics")),
+                    sections=len(course["sections"]), resources=len(course["resources"]),
+                    next=self.decorate([upcoming])[0] if upcoming else {},
+                    nextIndex=course["lessons"].index(upcoming) if upcoming else 0,
+                    cover=(upcoming or course["lessons"][0])["fid"],
+                    speed=next((v for p, v in speed.items() if course_rules.key(p) == course["id"]), 1.0))
+
+    @Slot(str, result='QVariantList')
+    def courses(self, term):
+        """Course cards for the Courses view, filtered by name."""
+        term = term.casefold()
+        lessons = self.activity.lessons()
+        return [self.course_card(c, lessons) for c in self.course_list() if not term or term in c["name"].casefold()]
+
+    @Slot(str, result='QVariantMap')
+    def courseInfo(self, cid):
+        course = self.course_by_id().get(cid)
+        if not course:
+            return {}
+        out = self.course_card(course, self.activity.lessons())
+        out["sectionNames"] = [s["name"] for s in course["sections"]]
+        out["resourceRows"] = self.decorate(course["resources"])
+        return out
+
+    @Slot(str, result='QVariantMap')
+    def courseOf(self, fid):
+        course = self.course_of(fid)
+        if not course:
+            return {}
+        speed = (app.state.get("courses") or {}).get("speed", {})
+        return dict(id=course["id"], name=course["name"], root=course["root"],
+                    speed=next((v for p, v in speed.items() if course_rules.key(p) == course["id"]), 1.0))
+
+    def lesson_rows(self, course, rows):
+        """Lesson rows for a course page: progress shows finished lessons as full, and the caption line (label)
+        names the lesson's section."""
+        lessons = self.activity.lessons()
+        progress = {}
+        for fid, (position, duration, finished, _) in lessons.items():
+            progress[fid] = 1.0 if finished else (position / duration if duration else 0.0)
+        section = {i["fid"]: s["name"] or course["name"] for s in course["sections"] for i in s["lessons"]}
+        out = self.decorate(rows, progress)
+        for row in out:
+            row["label"] = section.get(row["fid"], row["label"])
+        return out
+
+    def course_shelf(self):
+        """Home's Keep learning: one card per unfinished course, most recently studied first. Each card is the
+        course's next lesson, titled with the course, so clicking it continues the course."""
+        lessons = self.activity.lessons()
+        cards = []
+        for course in self.course_list():
+            upcoming = course_rules.next_lesson(course, lessons)
+            if not upcoming:
+                continue
+            info = course_rules.summary(course, lessons)
+            last = max((lessons[i["fid"]][3] for i in course["lessons"] if i["fid"] in lessons), default=0)
+            row = self.decorate([upcoming])[0]
+            row.update(title=course["name"], progress=info["fraction"], course=course["id"],
+                       courseLine=f"{info['done']} of {info['lessons']} lessons   ·   Next: {upcoming['name']}")
+            cards.append((-last, natural(course["name"]), row))
+        cards.sort(key=lambda c: c[:2])
+        return [row for *_, row in cards[:20]]
 
     def pick(self, fids, limit, sections=None):
         out = []
@@ -319,8 +448,13 @@ class Views:
         else:
             add("photos", "Recent photos", "Latest pictures", "photo", self.ordered("Pictures", 0)[:24], "Pictures")
         add("played", "Recently played", "Your music", "music", self.pick(recent, 24, ("Music",)), "Music")
-        learning = [i for i in self.ordered("Videos", 0) if i["label"] == "Knowledge & Learning"][:24]
-        add("learning", "Keep learning", "Courses and lessons", "video", learning, "Videos", "Knowledge & Learning")
+        cards = self.course_shelf()
+        if cards:
+            out.append(dict(key="learning", title="Keep learning", subtitle="Your courses", kind="video",
+                            section="Videos", filter=":courses", rows=cards))
+        else:
+            learning = [i for i in self.ordered("Videos", 0) if i["label"] == "Knowledge & Learning"][:24]
+            add("learning", "Keep learning", "Courses and lessons", "video", learning, "Videos", "Knowledge & Learning")
         add("movies", "Movies", "From your collection", "video",
             [i for i in self.ordered("Videos", 0) if i["label"] == "Movies"][:24], "Videos", "Movies")
         reading = self.activity.reading()

@@ -45,7 +45,6 @@ vid=first("Videos")
 assert vid["label"]=="Knowledge & Learning"
 assert not lib.change("label","Movies",vid["fid"])
 assert not lib.change("create","Mix",first("Music")["fid"])
-assert lib.preview(first("Documents")["fid"])=="Test content"
 assert not lib.change("scan")
 wait_scan()
 lib.refresh()
@@ -105,8 +104,8 @@ def grab(name):
         assert image.pixelColor(500,400).lightness()>230
     if "--screenshots" in sys.argv:
         assert image.save(name+".png")
-def wait_until(ready):
-    for _ in range(100):
+def wait_until(ready, seconds=4):
+    for _ in range(int(seconds*25)):
         if ready():
             return
         QTest.qWait(40)
@@ -310,7 +309,7 @@ viewer.close()
 QTest.qWait(300)
 # Opened from a search hit inside the PDF: lands on the hit's page with find filled in.
 lib.queue_documents()
-wait_until(lambda: not lib.text_reader.busy)
+wait_until(lambda: not lib.text_reader.busy, 30)   # CI runners read slowly
 w.go(0)
 w.findChild(QObject,"searchField").setProperty("text","zebra")
 w.updateResults(False)
@@ -336,7 +335,7 @@ wait_scan()
 w.reload()
 # Search inside documents: a card found by its contents shows the words around the match.
 lib.queue_documents()
-wait_until(lambda: not lib.text_reader.busy)
+wait_until(lambda: not lib.text_reader.busy, 30)   # CI runners read slowly
 w.go(0)
 field=w.findChild(QObject,"searchField")
 field.setProperty("text","content")
@@ -353,6 +352,172 @@ assert lines and "<b>" in lines[0].property("text") and "content" in lines[0].pr
 grab("search_inside")
 field.setProperty("text","")
 w.updateResults(False)
+# Office previews: prepared off the window thread; a sheet grid with tabs, slide cards, headings and tables.
+for name, writer in (("Budget.xlsx", docfixtures.xlsx), ("Deck.pptx", docfixtures.pptx), ("Report.docx", docfixtures.docx)):
+    writer(root/name)
+assert not lib.change("scan")
+wait_scan()
+w.reload()
+w.go(4)
+def open_preview(name):
+    open_doc(name)
+    wait_until(lambda: w.findChild(QObject,"docPreview") is not None)
+    view=w.findChild(QObject,"docPreview")
+    wait_until(lambda: view.property("kind") not in ("", "opening"))
+    QTest.qWait(300)
+    return view
+view=open_preview("Budget.xlsx")
+assert view.property("kind")=="sheets", view.property("kind")
+assert w.findChild(QObject,"sheetTabs").property("count")==2
+assert w.findChild(QObject,"sheetGrid").property("count")==4      # rows 1, 2, an empty 3 and the date in 4
+grab("sheet")
+viewer.close()
+QTest.qWait(300)
+assert w.findChild(QObject,"docPreview") is None
+view=open_preview("Deck.pptx")
+assert view.property("kind")=="slides" and w.findChild(QObject,"previewSlides").property("count")==3
+notes=[o.property("text") for o in items_named(w.contentItem(),"slideNotes") if o.property("visible")]
+assert any("tangerine" in n for n in notes), notes
+grab("slides")
+viewer.close()
+QTest.qWait(300)
+view=open_preview("Report.docx")
+assert view.property("kind")=="flow"
+heads=[o.property("text") for o in items_named(w.contentItem(),"previewHeading")]
+assert "Quarterly report" in heads and "Outlook nightjar" in heads, heads
+assert list(items_named(w.contentItem(),"previewTable"))
+grab("document_flow")
+# Open in app: asks first, then hands the file to Windows (recorded here, so no app starts).
+launched=[]
+lib.launch=lambda url: launched.append(url.toLocalFile()) or True
+from PySide6.QtCore import QMetaObject
+QMetaObject.invokeMethod(w.findChild(QObject,"openExternal"),"click")
+QTest.qWait(300)
+ask=w.findChild(QObject,"openAsk")
+assert ask.property("visible") and ask.property("kind")=="Word document" and not launched
+grab("open_in_app")
+QMetaObject.invokeMethod(w.findChild(QObject,"openConfirm"),"click")
+QTest.qWait(300)
+assert not ask.property("visible") and [os.path.basename(p) for p in launched]==["Report.docx"], launched
+assert viewer.property("visible"), "the viewer stays open"
+viewer.close()
+QTest.qWait(300)
+# Opened from a search hit on the second sheet, the preview shows that sheet.
+lib.queue_documents()
+wait_until(lambda: not lib.text_reader.busy, 30)   # CI runners read slowly
+w.go(0)
+field.setProperty("text","zucchini")
+w.updateResults(False)
+wait_until(lambda: [r["name"] for r in lib.results]==["Budget.xlsx"])
+QTest.qWait(200)
+w.openAt(0)
+wait_until(lambda: w.findChild(QObject,"docPreview") is not None)
+view=w.findChild(QObject,"docPreview")
+wait_until(lambda: view.property("kind")=="sheets")
+QTest.qWait(200)
+assert view.property("sheetIndex")==1
+viewer.close()
+QTest.qWait(300)
+field.setProperty("text","")
+w.updateResults(False)
+for name in ("Budget.xlsx", "Deck.pptx", "Report.docx"):
+    (root/name).unlink()                     # previews never hold the file
+assert not lib.change("scan")
+wait_scan()
+w.reload()
+# Courses: a folder of modules becomes a course with a card, a page, Continue and Keep learning on Home.
+course_dir=root/"Course Atlas"
+for rel in ("Module 1/Lesson 1.mp4","Module 1/Lesson 2.mp4","Module 2/Lesson 3.mp4"):
+    (course_dir/rel).parent.mkdir(parents=True, exist_ok=True)
+    (course_dir/rel).write_bytes(b"lesson "+rel.encode())
+assert not lib.change("scan")
+wait_scan()
+w.reload()
+w.go(0)
+w.refreshShelves()
+QTest.qWait(300)
+learning=next(s for s in w.property("shelves") if s["key"]=="learning")
+assert learning["rows"][0]["title"]=="Course Atlas" and learning["rows"][0]["name"]=="Lesson 1.mp4", learning["rows"][0]
+w.go(1)
+w.setVideoView("courses")
+QTest.qWait(300)
+cards=w.property("courseCards")
+assert [c["name"] for c in cards]==["Course Atlas"], cards
+assert w.findChild(QObject,"courseView").property("visible") and not w.findChild(QObject,"grid").property("visible")
+grab("courses")
+w.openCourse(cards[0]["id"])
+QTest.qWait(300)
+assert w.findChild(QObject,"courseHead").property("visible")
+assert w.findChild(QObject,"courseTitle").property("text")=="Course Atlas"
+assert [r["name"] for r in lib.results]==["Lesson 1.mp4","Lesson 2.mp4","Lesson 3.mp4"]
+grab("course_page")
+w.continueCourse()
+QTest.qWait(400)
+assert viewer.property("visible") and w.property("file")["name"]=="Lesson 1.mp4"
+assert lib.nextInFolder(w.property("file")["fid"])["name"]=="Lesson 2.mp4"
+# Bookmarks and notes: B and Shift+N, typing N in a note does not skip the lesson, the panel lists both.
+lesson=w.property("file")["fid"]
+marks=w.findChild(QObject,"marksPanel")
+# Shortcuts need the window to be active; a slow runner may still be settling after the viewer opened.
+w.requestActivate()
+wait_until(lambda: w.isActive() and viewer.property("playingVideo"), 10)
+QTest.keyClick(w,Qt.Key_B)
+wait_until(lambda: len(lib.marks(lesson))>0, 5)
+assert [m["kind"] for m in lib.marks(lesson)]==["bookmark"], lib.marks(lesson)
+QTest.keyClick(w,Qt.Key_N,Qt.ShiftModifier)
+wait_until(lambda: marks.property("typing"), 5)
+assert marks.property("visible") and marks.property("typing"), "Shift+N opens the note editor"
+for ch in "Nested scopes note":
+    QTest.keyClick(w,ch)
+QTest.keyClick(w,Qt.Key_Return,Qt.ControlModifier)
+QTest.qWait(200)
+assert w.property("file")["name"]=="Lesson 1.mp4", "typing N in a note must not jump to the next lesson"
+assert [(m["kind"],m["text"]) for m in lib.marks(lesson)]==[("bookmark",""),("note","Nested scopes note")], lib.marks(lesson)
+assert len(marks.property("rows"))==2 and not marks.property("typing"), (marks.property("rows"), marks.property("typing"), marks.property("editing"))
+grab("marks")
+hit=lib.query("Videos","nested scopes","","","",0,60)["rows"]
+assert [r["fid"] for r in hit]==[lesson] and hit[0]["where"]=="Note 0:00", hit
+for m in lib.marks(lesson):
+    lib.deleteMark(m["kind"],m["id"])
+viewer.close()
+QTest.qWait(300)
+lib.markWatched(cards[0]["id"],"Module 1",True)
+w.refreshAfterWatched()
+QTest.qWait(200)
+info=w.property("courseInfo")
+assert info["done"]==2 and info["next"]["name"]=="Lesson 3.mp4", info
+assert "2 of 3 lessons" in w.findChild(QObject,"courseLine").property("text")
+lib.markWatched(cards[0]["id"],"*",False)
+# Topic chips filter the Courses view; Label this folder offers Undo.
+app.state["topics"]={"Maps":["atlas"]}
+w.setVideoView("courses")
+QTest.qWait(300)
+jsv=lambda v: v.toVariant() if hasattr(v,"toVariant") else v
+assert jsv(w.property("courseTopics"))==["Maps"], jsv(w.property("courseTopics"))
+w.setProperty("courseTopic","Maps")          # what a topic chip does
+QTest.qWait(150)
+assert w.property("courseTopic")=="Maps" and len(jsv(w.property("shownCourses")))==1
+del app.state["topics"]
+w.setProperty("courseTopic","")
+module2=str(course_dir/"Module 2")
+w.labelFolder(module2,"Unsorted")
+QTest.qWait(300)
+undo=w.findChild(QObject,"undoToast")
+assert undo.property("visible") and "Unsorted" in undo.property("text"), undo.property("text")
+assert lib.folderRule(module2)=="Unsorted"
+lesson3=lambda: next(i["label"] for i in lib.by_id.values() if i["path"].endswith("Lesson 3.mp4") and "Atlas" in i["path"])
+assert lesson3()=="Unsorted"
+grab("undo")
+QMetaObject.invokeMethod(w.findChild(QObject,"undoButton"),"clicked")
+QTest.qWait(300)
+assert not undo.property("visible") and lib.folderRule(module2)=="" and "rules" not in app.state
+assert lesson3()=="Knowledge & Learning"
+w.setVideoView("files")
+assert not w.findChild(QObject,"courseView").property("visible")
+shutil.rmtree(course_dir)
+assert not lib.change("scan")
+wait_scan()
+w.reload()
 w.resize(690,580)
 w.go(1)
 grab("narrow")

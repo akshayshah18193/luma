@@ -50,7 +50,7 @@ ApplicationWindow {
     onEffectiveVolumeChanged: library.setVolume(effectiveVolume)
     property bool theater: false
     property int restoreVisibility: Window.Windowed
-    readonly property bool typing: search.activeFocus || sources.typing || newList.typing || listPanel.typing
+    readonly property bool typing: search.activeFocus || sources.typing || newList.typing || listPanel.typing || coursePanel.typing || viewer.marks.typing
     Settings {
         location: prefsFile
         category: "ui"
@@ -118,7 +118,18 @@ ApplicationWindow {
         }
         shown = fids
     }
-    function notice(message) { toast.text = message; toast.open() }
+    function notice(message) { undoToast.close(); toast.text = message; toast.open() }
+    // A notice with Undo: undo() runs if the button is pressed before the notice goes away.
+    function noticeUndo(message, undo) { toast.close(); undoToast.text = message; undoToast.undo = undo; undoToast.open(); undoTimer.restart() }
+    function labelFolder(folder, label) {
+        let r = library.folderLabel(folder, label)
+        if (r.error) { notice(r.error); return }
+        afterRelabel()
+        let name = folder.split(/[\\/]/).pop() || folder
+        noticeUndo(label ? name+" is now "+label+". Files you labeled yourself keep their label." : name+" is labeled automatically again.",
+                   () => { library.folderLabel(folder, r.previous); afterRelabel() })
+    }
+    function afterRelabel() { reload() }
     property var shelves: []
     property var viewerRows: []
     property int pendingResume: 0
@@ -152,6 +163,31 @@ ApplicationWindow {
     }
     property var groups: []
     property var detailInfo: ({})
+    // Videos can be browsed as files or as courses; opening a course lists its lessons in course order.
+    property string videoView: "files"
+    readonly property bool courseDetail: page===1 && playlist.indexOf(":course:")===0
+    readonly property bool courseGrid: page===1 && videoView==="courses" && !courseDetail
+    property var courseCards: []
+    property string courseTopic: ""
+    readonly property var courseTopics: { let s=[]; for (let c of courseCards) for (let t of (c.topics||[])) if (!s.includes(t)) s.push(t); return s }
+    readonly property var shownCourses: courseTopic ? courseCards.filter(c => (c.topics||[]).includes(courseTopic)) : courseCards
+    property var courseInfo: ({})
+    function setVideoView(v) { videoView = v; playlist = ""; filter = ""; updateResults() }
+    function openCourse(id) { if (page!==1) go(1); videoView = "courses"; playlist = ":course:" + id; updateResults() }
+    function continueCourse() { if (courseInfo.lessons) openResult(courseInfo.nextIndex || 0) }
+    function refreshAfterWatched() { updateResults(true); refreshShelves() }
+    function durationText(ms) {
+        if (ms < 59500) return Math.max(1, Math.round(ms / 1000)) + " s"
+        let m = Math.round(ms / 60000)
+        return m >= 60 ? Math.floor(m / 60) + " h " + (m % 60) + " min" : m + " min"
+    }
+    function courseLine(c) {
+        if (!c.lessons) return ""
+        let parts = [c.done + " of " + c.lessons + " lessons"]
+        if (c.total) parts.push((c.timed ? "" : "at least ") + durationText(c.total) + (c.remaining ? ", " + durationText(c.remaining) + " left" : ""))
+        if (c.sections > 1) parts.push(c.sections + " sections")
+        return parts.join("   \u00b7   ")
+    }
     property var metaInfo: ({busy:false, done:0, total:0})
     property var textInfo: ({busy:false, done:0, total:0, paused:false, full:false, problem:""})
     property var tlYears: []
@@ -180,6 +216,7 @@ ApplicationWindow {
         if (i === 0) homeAll = true
         if (order !== undefined && order >= 0) sort.currentIndex = order
         if (chip === ":favorites") playlist = chip
+        else if (chip === ":courses") videoView = "courses"
         else if (chip) filter = chip
         updateResults()
     }
@@ -208,6 +245,8 @@ ApplicationWindow {
             else { library.layoutTimeline(timeline.cols); tlYears = library.timelineYears(); timeline.positionViewAtBeginning() }
         }
         if (musicGroups) loadGroups()
+        if (courseGrid) courseCards = library.courses(search.text)
+        if (courseDetail) courseInfo = library.courseInfo(playlist.slice(8))
     }
     onTimelineOnChanged: if (timelineOn) updateResults()
     Connections {
@@ -265,11 +304,11 @@ ApplicationWindow {
         if (file.section !== "Music") library.markPlayed(file.fid)
         if (file.section==="Videos") {
             audio.pause()
-            pendingResume = library.resumeAt(file.fid)
+            pendingResume = file.at > 0 ? file.at : library.resumeAt(file.fid)     // a note hit opens at the note
             nextUp = findNext()
             subs = library.subtitles(file.fid)
             subIndex = subs.length ? 0 : -1
-            video.playbackRate = 1
+            video.playbackRate = library.courseOf(file.fid).speed || 1     // remembered per course
             video.source=fileUrl; video.play()
         } else { nextUp = ({}); subs = []; subIndex = -1 }
     }
@@ -399,6 +438,15 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+3"; onActivated: go(2) }
     Shortcut { sequence: "Ctrl+4"; onActivated: go(3) }
     Shortcut { sequence: "Ctrl+5"; onActivated: go(4) }
+    FileDialog {
+        id: notesSaver
+        property string course: ""
+        title: "Export notes"
+        fileMode: FileDialog.SaveFile
+        nameFilters: ["Markdown (*.md)", "Text (*.txt)"]
+        currentFolder: StandardPaths.writableLocation(StandardPaths.DocumentsLocation)
+        onAccepted: { let e = library.exportNotes(course, selectedFile); notice(e || "Notes exported.") }
+    }
     FolderDialog {
         id: picker
         property string mode: "add"      // or "exclude": leave a subfolder out of the library
@@ -434,6 +482,23 @@ ApplicationWindow {
         }
     }
     ToolTip { id: toast; parent: Overlay.overlay; timeout: 4200; x:(win.width-width)/2; y:win.height-height-95 }
+    Popup {
+        id: undoToast; objectName: "undoToast"
+        parent: Overlay.overlay; x:(win.width-width)/2; y:win.height-height-95
+        property string text: ""
+        property var undo: null
+        padding: 10; closePolicy: Popup.CloseOnEscape
+        background: Rectangle { radius: 10; color: "#e6202836"; border.color: "#334054" }
+        contentItem: RowLayout {
+            spacing: 14
+            Label { text: undoToast.text; textFormat: Text.PlainText; Layout.maximumWidth: win.width*0.6; wrapMode: Text.Wrap }
+            ActionButton {
+                objectName: "undoButton"; text: "Undo"
+                onClicked: { let u = undoToast.undo; undoToast.undo = null; undoToast.close(); if (u) u() }
+            }
+        }
+        Timer { id: undoTimer; interval: 8000; onTriggered: { undoToast.undo = null; undoToast.close() } }
+    }
     Sidebar { id: side }
     ColumnLayout {
         anchors { left:side.right; right:parent.right; top:parent.top; bottom:dock.top; margins:compact?16:30 }
@@ -489,9 +554,9 @@ ApplicationWindow {
             visible:!homeRows
             IconBtn { visible:page===0 && homeAll; symbol:"\uE72B"; hint:"Back to Home"; onClicked:{homeAll=false; playlist=""; filter=""; updateResults()} }
             Label { Layout.fillWidth:true; elide:Text.ElideRight; text:page?names[page]:search.text?"Search results":playlist===":favorites"?"Favorites":sort.currentIndex===0?"Recently modified":sort.currentIndex===9?"Recently added":"All files"; font.pixelSize:compact?20:25; font.weight:600 }
-            Caption { text:musicGroups?groups.length+(musicView==="albums"?" albums":" artists"):String(result.total) }
+            Caption { text:musicGroups?groups.length+(musicView==="albums"?" albums":" artists"):courseGrid?shownCourses.length+(shownCourses.length===1?" course":" courses"):String(result.total) }
             MenuChoice {
-                visible:!musicGroups && !musicDetail
+                visible:!musicGroups && !musicDetail && !courseGrid && !courseDetail
                 implicitWidth:compact?114:164
                 model:["All folders"].concat(folders)
                 currentIndex:Math.max(0,model.indexOf(folder))
@@ -504,8 +569,8 @@ ApplicationWindow {
                 }
                 onActivated:i=>{folder=i?model[i]:"";updateResults()}
             }
-            MenuChoice { visible:!musicGroups && !musicDetail; implicitWidth:compact?124:144; model:["All formats"].concat(result.extensions); currentIndex:Math.max(0,model.indexOf(ext)); onActivated:i=>{ext=i?model[i]:"";updateResults()} }
-            MenuChoice { id:sort; objectName:"sort"; visible:!musicGroups && !musicDetail && !userList; model:["Newest first","Oldest first","Name A–Z","Largest first","Extension","Folder + name","Category","Name Z–A","Smallest first","Recently added"]; onActivated:updateResults() }
+            MenuChoice { visible:!musicGroups && !musicDetail && !courseGrid && !courseDetail; implicitWidth:compact?124:144; model:["All formats"].concat(result.extensions); currentIndex:Math.max(0,model.indexOf(ext)); onActivated:i=>{ext=i?model[i]:"";updateResults()} }
+            MenuChoice { id:sort; objectName:"sort"; visible:!musicGroups && !musicDetail && !userList && !courseGrid && !courseDetail; model:["Newest first","Oldest first","Name A–Z","Largest first","Extension","Folder + name","Category","Name Z–A","Smallest first","Recently added"]; onActivated:updateResults() }
         }
         Flickable {
             visible:page>0
@@ -515,11 +580,27 @@ ApplicationWindow {
                 id:chips; spacing:6; anchors.verticalCenter:parent.verticalCenter
                 Repeater {
                     model:page && page!==2?["All"].concat(info.sections[names[page]]||[]):[]
-                    ActionButton { text:modelData; highlighted:(filter||"All")===modelData; onClicked:{filter=index?modelData:"";updateResults()} }
+                    ActionButton {
+                        text:modelData; highlighted:(filter||"All")===modelData && !(page===1 && videoView==="courses")
+                        onClicked:{ if (page===1) { videoView="files"; if (courseDetail) playlist="" } filter=index?modelData:""; updateResults() }
+                    }
+                }
+                ActionButton {
+                    objectName:"coursesChip"; visible:page===1; text:"\uE7BE   Courses"; highlighted:videoView==="courses" && !courseTopic
+                    onClicked:{ if (courseTopic && videoView==="courses") { courseTopic=""; return } courseTopic=""; setVideoView(videoView==="courses"?"files":"courses") }
+                }
+                Repeater {   // topic chips, from course and folder names
+                    model:page===1 && courseGrid?courseTopics:[]
+                    ActionButton {
+                        required property var modelData
+                        objectName:"topicChip"
+                        text:modelData; highlighted:courseTopic===modelData
+                        onClicked:courseTopic=courseTopic===modelData?"":modelData
+                    }
                 }
                 ActionButton {
                     visible:page!==2; text:"\u2665  Favorites"; highlighted:playlist===":favorites"
-                    onClicked:{playlist=playlist===":favorites"?"":":favorites"; updateResults()}
+                    onClicked:{ if (page===1) videoView="files"; playlist=playlist===":favorites"?"":":favorites"; updateResults() }
                 }
                 Row {
                     visible:page===2; spacing:6
@@ -586,6 +667,81 @@ ApplicationWindow {
                 ActionButton { visible:!compact; text:"Shuffle"; enabled:result.total>0; onClicked:{shuffleOn=true; playAt(library.enqueue(true,-1))} }
             }
         }
+        Rectangle {   // course header
+            id:courseHead; objectName:"courseHead"
+            visible:courseDetail
+            Layout.fillWidth:true; Layout.preferredHeight:compact?136:156; radius:22
+            gradient:Gradient {
+                orientation:Gradient.Horizontal
+                GradientStop { position:0; color:"#1d2a22" }
+                GradientStop { position:1; color:"#111825" }
+            }
+            RowLayout {
+                anchors.fill:parent; anchors.margins:16; spacing:16
+                IconBtn { symbol:"\uE72B"; hint:"Back to courses"; onClicked:{ videoView="courses"; playlist=""; updateResults() } }
+                ColumnLayout {
+                    Layout.fillWidth:true; spacing:4
+                    Caption { text:"COURSE"; color:mint; font.weight:700; font.letterSpacing:1.6; font.pixelSize:12 }
+                    Label {
+                        objectName:"courseTitle"; Layout.fillWidth:true; elide:Text.ElideRight; textFormat:Text.PlainText
+                        text:courseInfo.name||""; font.pixelSize:compact?22:30; font.weight:700; font.letterSpacing:-0.6
+                    }
+                    Caption { objectName:"courseLine"; Layout.fillWidth:true; text:courseLine(courseInfo) }
+                    Rectangle {
+                        Layout.preferredWidth:Math.min(320, parent.width); Layout.preferredHeight:6; radius:3; color:"#2a3444"
+                        Rectangle { width:parent.width*(courseInfo.fraction||0); height:parent.height; radius:3; color:mint }
+                    }
+                }
+                Primary {
+                    objectName:"courseContinue"
+                    text:courseInfo.next && courseInfo.next.fid?(courseInfo.done?"\uE768   Continue":"\uE768   Start"):"\uE768   Watch again"
+                    enabled:result.total>0; onClicked:continueCourse()
+                    ToolTip.visible:hovered && !!(courseInfo.next && courseInfo.next.name); ToolTip.text:courseInfo.next?(courseInfo.next.name||""):""
+                }
+                ActionButton { text:"Mark watched"; onClicked:markMenu.popup() }
+                IconBtn { symbol:"\uE712"; hint:"More"; onClicked:courseMenu.popup() }
+                Menu {
+                    id:markMenu
+                    MenuItem { text:"Whole course watched"; onTriggered:{ library.markWatched(courseInfo.id, "*", true); refreshAfterWatched() } }
+                    MenuItem { text:"Whole course not watched"; onTriggered:{ library.markWatched(courseInfo.id, "*", false); refreshAfterWatched() } }
+                    MenuSeparator { visible:(courseInfo.sectionNames||[]).length>1 }
+                    Instantiator {
+                        model:(courseInfo.sectionNames||[]).length>1?courseInfo.sectionNames:[]
+                        delegate:MenuItem {
+                            required property var modelData
+                            text:"\u201C"+(modelData||courseInfo.name)+"\u201D watched"
+                            onTriggered:{ library.markWatched(courseInfo.id, modelData, true); refreshAfterWatched() }
+                        }
+                        onObjectAdded:(i, item)=>markMenu.insertItem(markMenu.count, item)
+                        onObjectRemoved:(i, item)=>markMenu.removeItem(item)
+                    }
+                }
+                Menu {
+                    id:courseMenu
+                    MenuItem { text:"Rename course\u2026"; onTriggered:coursePanel.ask(courseInfo.root, courseInfo.name) }
+                    MenuItem { text:"Show in File Explorer"; onTriggered:{ let r=result.rows[0]; if (r) { let e=library.reveal(r.fid); if (e) notice(e) } } }
+                    MenuItem {
+                        objectName:"exportNotesItem"; text:"Export notes\u2026"
+                        onTriggered:{
+                            if (!library.notesMarkdown(courseInfo.id||"")) { notice("This course has no notes yet."); return }
+                            notesSaver.course=courseInfo.id; notesSaver.selectedFile=notesSaver.currentFolder+"/"+(courseInfo.name||"Course").replace(/[\\/:*?"<>|]/g,"_")+" notes.md"
+                            notesSaver.open()
+                        }
+                    }
+                    MenuSeparator {}
+                    MenuItem {
+                        text:courseInfo.custom?"Remove course":"Not a course"
+                        onTriggered:{
+                            let e=library.courseChange(courseInfo.custom?"unmake":"not", courseInfo.root, "")
+                            if (e) { notice(e); return }
+                            videoView="courses"; playlist=""; updateResults(); refreshShelves()
+                            notice(courseInfo.custom?"Course removed. Its videos are untouched."
+                                   :"No longer a course. Make this folder a course on one of its videos undoes it.")
+                        }
+                    }
+                }
+            }
+        }
         Rectangle {
             id:now
             visible:page===2 && !!song.fid && win.height>=700 && !search.text && !musicDetail && !musicGroups
@@ -624,8 +780,8 @@ ApplicationWindow {
         }
         GridView {
             id:grid; objectName:"grid"
-            visible:!homeRows && !timelineOn && !musicGroups
-            readonly property bool listMode:page===4 || musicDetail || userList
+            visible:!homeRows && !timelineOn && !musicGroups && !courseGrid
+            readonly property bool listMode:page===4 || musicDetail || userList || courseDetail
             Layout.fillWidth:true; Layout.fillHeight:true
             clip:true; boundsBehavior:Flickable.StopAtBounds
             property bool square:page===2 || page===3
@@ -831,6 +987,58 @@ ApplicationWindow {
                 }
             }
         }
+        // Courses: one card per course, with its progress and next lesson.
+        GridView {
+            id:courseView; objectName:"courseView"
+            visible:courseGrid
+            Layout.fillWidth:true; Layout.fillHeight:true
+            clip:true; boundsBehavior:Flickable.StopAtBounds; cacheBuffer:800
+            model:courseGrid?shownCourses:[]
+            cellWidth:(width-1)/Math.max(1, Math.floor(width/(compact?240:300)))
+            cellHeight:(cellWidth-14)*0.56+96
+            ScrollBar.vertical:ScrollBar {}
+            activeFocusOnTab:true; keyNavigationEnabled:true
+            Keys.onReturnPressed:if(currentItem)currentItem.clicked()
+            delegate:ItemDelegate {
+                id:courseCard; objectName:"courseCard"
+                required property var modelData
+                required property int index
+                width:courseView.cellWidth-14; height:courseView.cellHeight-10
+                padding:0; hoverEnabled:true
+                Accessible.name:modelData.name+", "+modelData.done+" of "+modelData.lessons+" lessons"
+                onClicked:openCourse(modelData.id)
+                property string thumb:library.thumb(modelData.cover)
+                Connections { target:library; function onThumbReady(fid, url) { if (fid===courseCard.modelData.cover) courseCard.thumb=url } }
+                background:Rectangle { radius:14; color:courseCard.hovered||courseCard.visualFocus?"#181d27":"transparent"; border.width:courseCard.visualFocus?2:0; border.color:mint }
+                contentItem:Item {
+                    Rectangle {
+                        id:courseFace; x:8; y:8; width:parent.width-16; height:(courseView.cellWidth-14)*0.56-16; radius:12; clip:true
+                        gradient:Gradient { orientation:Gradient.Horizontal; GradientStop {position:0;color:Qt.darker(tones[1],3.7)} GradientStop {position:1;color:"#171f32"} }
+                        Glyph { anchors.centerIn:parent; text:"\uE7BE"; font.pixelSize:34; color:tones[1] }
+                        Image { anchors.fill:parent; source:courseCard.thumb; asynchronous:true; fillMode:Image.PreserveAspectCrop }
+                        Rectangle {
+                            anchors { left:parent.left; right:parent.right; bottom:parent.bottom }
+                            height:5; color:"#80000000"
+                            Rectangle { width:parent.width*courseCard.modelData.fraction; height:parent.height; color:mint }
+                        }
+                    }
+                    Column {
+                        x:10; y:courseFace.y+courseFace.height+8; width:parent.width-20; spacing:2
+                        Label { width:parent.width; elide:Text.ElideRight; font.weight:600; textFormat:Text.PlainText; text:courseCard.modelData.name }
+                        Caption { width:parent.width; text:courseLine(courseCard.modelData) }
+                        Caption {
+                            width:parent.width; color:mint
+                            text:courseCard.modelData.next && courseCard.modelData.next.name?"Next: "+courseCard.modelData.next.name:"Finished"
+                        }
+                    }
+                }
+            }
+            Caption {
+                anchors.centerIn:parent; visible:!shownCourses.length; width:Math.min(parent.width-40, 560)
+                wrapMode:Text.Wrap; elide:Text.ElideNone; horizontalAlignment:Text.AlignHCenter
+                text:search.text?"No matching courses.":"No courses yet. Folders of lessons, such as Module 1 and Module 2, become courses. You can also right-click a video and choose Make this folder a course."
+            }
+        }
         // Music albums and artists.
         GridView {
             id:groupsView; objectName:"groupsView"
@@ -918,6 +1126,7 @@ ApplicationWindow {
     SourcesPanel { id: sources }
     NewListPanel { id: newList }
     PlaylistPanel { id: listPanel }
+    CoursePanel { id: coursePanel }
     CardMenu { id: cardMenu }
     KeysHelp { id: keysHelp }
     QueuePanel { id: queuePanel }
@@ -998,6 +1207,7 @@ ApplicationWindow {
     function nudgeSpeed(d) {
         let i=speeds.indexOf(video.playbackRate); if (i<0) i=2
         video.playbackRate=speeds[Math.max(0,Math.min(speeds.length-1,i+d))]
+        library.setCourseSpeed(file.fid||"", video.playbackRate)
         notice("Speed "+video.playbackRate+"\u00d7")
     }
     function trackName(meta, n) {

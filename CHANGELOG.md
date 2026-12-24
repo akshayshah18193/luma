@@ -1,3 +1,28 @@
+# 0.10.0 Courses
+
+- Folders of lessons become courses. Luma starts from folders with learning videos and climbs through section-like folders (Module 1, Week 2, Chapter 3, 01 Basics...) to the course folder, so "Python/Module 1" and "Python/Module 2" make one course and "Study/Python" and "Study/Rust" make two. A course needs at least 3 lessons. Lessons are ordered naturally (Lesson 2 before Lesson 10); documents in the course folder are listed as its resources.
+- Videos has a Courses view: one card per course with its progress, time left and next lesson. Topic chips (AI, Machine learning, Programming, Cloud, Game development, Quantum computing, Finance, NSE/BSE) come from course and folder names, with no online lookup; library.json `topics` can add keywords or topics.
+- The course page lists lessons by section with progress, total and remaining time when video lengths are known, and Continue plays the next lesson: the one in progress, else the one after the last you finished. Mark a course, a section or a single video as watched or not. Rename a course, say a folder is not a course, or make any folder a course from a video's card menu. These choices are saved in library.json and follow folder renames.
+- When a lesson ends, Up next follows course order across sections. Keep learning on Home shows one card per unfinished course, most recently studied first. Playback speed is remembered per course.
+- Video lengths are read from MP4, MOV and MKV/WebM headers in the background, without playing them. meta.db moves to schema 2; it is rebuildable.
+- Bookmarks and notes: in a video press B for a bookmark or Shift+N for a note at the current time (Ctrl+Enter saves). The Bookmarks and notes panel lists both by time; click one to jump there, and edit or delete them. They are saved in Luma, never in the video, and follow renamed or moved files.
+- Search on Home and in Videos also finds your notes: the video appears with "Note 1:05" and the note's words, and opening it starts at that moment.
+- Export notes on a course page writes the course's notes to a Markdown file you choose (the Save dialog starts in Documents).
+- Label this folder, on any video or picture card, labels a folder and everything below it. A file you labeled yourself keeps its label, the deepest folder rule wins, and the notice offers Undo. Rules follow folder renames.
+- activity.db moves to schema 4 for bookmarks and notes. The old file is copied to activity.db.bak-3 first.
+
+# 0.9.0 Documents you can find
+
+- Search finds the words inside documents: PDF, Word, Excel, PowerPoint, OpenDocument, RTF, EPUB and text files, plus the readable text of old .doc, .xls and .ppt files. Name matches appear at once; matches inside documents follow a moment later, below them, each showing the matching line and where it is ("p. 3", "Slide 2", "Sheet: Budget"). Accents do not matter, and the last word is matched as you type.
+- Document text is read in the background into text.db, one file at a time, and pauses during scans, tag reading, video playback and when you press Pause on the progress line. Each file is read once; an edited file is read again alone, and a moved or renamed file keeps its text. text.db holds at most 1 GB by default and can be deleted at any time: it is read again.
+- Readers never run anything in a file and refuse files that try to trick them: XML with DOCTYPE or entity declarations, archives that unpack beyond 20 MB, encrypted or damaged files, and anything that takes longer than 20 seconds. Files over 50 MB are skipped. A refused file is not tried again until it changes.
+- PDF reader: page number box, previous and next page, zoom (buttons, Ctrl+wheel, Ctrl+= / Ctrl+- / Ctrl+0), Fit width and Fit page, an outline panel, and Find (Ctrl+F) with a match count, highlights and F3 / Shift+F3. A PDF reopens at the page where you left it, and opening one from a search result goes to the matching page. Links stay inactive.
+- Continue reading on Home lists PDFs you have read part of, with how far you got.
+- Word, OpenDocument text, RTF and EPUB previews show headings, paragraphs and tables. Excel, OpenDocument spreadsheets and CSV show a grid per sheet with column letters, row numbers and dates (the first 200 rows and 50 columns). PowerPoint and OpenDocument presentations show one card per slide with its notes. A search hit opens on its sheet or slide. Previews are prepared in the background, so the window never waits.
+- Open in app hands a document to the app Windows uses for its type, after asking. Luma refuses files that visibly carry code: Office macros, OpenDocument scripts, embedded objects in RTF, and JavaScript or launch actions in PDFs. Only document types are offered.
+- A PDF is held open only while it is shown, so it can be renamed or deleted as soon as the viewer closes.
+- activity.db moves to schema 3 for reading places. The old file is copied to activity.db.bak-2 first.
+
 # 0.8.0 Nothing gets lost
 
 - Moving or renaming files, or whole folders, keeps their favorites, watch progress, play history, labels, playlist places, song tags and thumbnails. Live folders use the renames Windows reports, which also tells identical files apart. Rescans match a removed and an added file only when size, modified date, extension and name or folder leave exactly one candidate.

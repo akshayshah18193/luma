@@ -12,8 +12,8 @@ Last updated: 2026-12-23. Phase 3 is built on branch `phase-3-durable`; phases 4
 | 2 | 0.7 | Live folders and a lighter app | Shipped |
 | 3 | 0.8 | Nothing gets lost: version control, file identity across renames, playlists and queue | Shipped: v0.8.0 on GitHub |
 | R | - | Git, GitHub and release pipeline: see RELEASE_PLAN.md | Pipeline live, v0.8.0 published; ruleset not applied yet |
-| 4 | 0.9 | Documents you can find: full-text search and better document viewers | In progress: steps 1 to 4 of 7 done |
-| 5 | 0.10 | Courses: lessons, progress, bookmarks and notes | Planned |
+| 4 | 0.9 | Documents you can find: full-text search and better document viewers | Done: ships as v0.9.0 when `phase-4-documents` is merged |
+| 5 | 0.10 | Courses: lessons, progress, bookmarks and notes | Built on `phase-5-courses` (0.10.0), waiting for its pull request |
 | 6 | 0.11 | Polish: picture-in-picture, codec messages, more photo dates, artist pictures | Planned |
 | 7 | 0.12 | Storage insight: duplicates and space, report only | Planned |
 | 8 | 1.0 | Stabilize and ship | Planned |
@@ -93,9 +93,9 @@ Phases 1 and 2 are covered by `test_upgrade.py`, in the sections headed `# Phase
 | 2. `textindex.py` and worker | Done | Wired into refresh, live changes and moves; progress line with Pause. Tests: read once, edit re-reads alone, moves kept, removals dropped, pause, deleted/damaged/newer text.db, budget. |
 | 3. Search | Done | Safe query building, content hits after name matches with where and snippet, incremental name search, `bench_text.py`. Budget decision below: content search runs on its own thread. UI test shows the snippet on a card. |
 | 4. PDF viewer | Done | `ui/PdfViewer.qml`: page field, prev/next, zoom (buttons, Ctrl+wheel, Ctrl+= / - / 0), fit width or page, outline panel, find with match count, highlight and F3 / Shift+F3. Remembers the page (activity schema 3, backup `activity.db.bak-2`) and reopens there; opened from a search hit it starts at the hit. Home has Continue reading with % read. Tests: 2 -> 3 upgrade, reading places, UI test drives all of it. |
-| 5. Office previews | Next | |
-| 6. Open with default app | Only if approved | |
-| 7. Docs, 0.9.0, Build | | |
+| 5. Office previews | Done | `docread.preview` returns flow blocks (headings from styles.xml names or English ids, paragraphs, tables) for Word, ODT, RTF and EPUB; a grid per sheet with cell places, numbers and dates for xlsx, ods and csv (200 rows x 50 columns); slide cards with titles and notes for pptx and odp; rough text with a label for doc, xls and ppt. Prepared on its own thread ("Opening..."), last 6 cached. `ui/DocPreview.qml` exists only while a document is open. A search hit opens its sheet or slide. Tests: preview checks in phase 4, UI test drives grid, tabs, slides, headings and a hit on the second sheet. |
+| 6. Open with default app | Done | Approved by the user ("start implementing pending steps"). `opener.py`: document types only; refuses Office macros (vbaProject.bin, OLE VBA storage), OpenDocument Basic and scripts, RTF embedded objects, PDF JavaScript and launch actions. "Open in app" in the document viewer asks first, naming the type; the check runs again just before `QDesktopServices.openUrl` on a `checked_path`. Tests: allowed and refused fixtures; UI test confirms and records the launch. |
+| 7. Docs, 0.9.0, Build | Done | VERSION 0.9.0, CHANGELOG, README.txt and README.md (features, 4 new screenshots, data table, shortcuts, limitations, roadmap). Build.bat: packaged selftest passed; release\Luma 134 MB, 597 files (0.8: 134 MB, 594). |
 
 Found while building steps 1 and 2 (also in the decisions log):
 - Loading a PDF by path keeps the file locked until the document object is destroyed, even after `close()`. The reader loads PDFs from memory instead, so a user can always rename a file Luma is reading. The viewer (step 4) holds the file only while it is open: the PDF reader sits in a Loader that exists only while a PDF is shown, and the UI test renames the PDF right after closing it.
@@ -257,38 +257,55 @@ Safety, shared by all extractors:
 
 **Goal:** a folder of lessons behaves like a course: you can see how far you are, continue with one click, and keep notes against moments in a video.
 
-### 5.1 Detecting courses
-- A course is a folder that holds at least 3 lesson videos in its subtree and is labeled Knowledge & Learning, or whose own name matches the learning patterns. Subfolders become sections (Module 1, Module 2). Lessons are ordered by natural sort of their path relative to the course root.
-- The course root is the highest folder below a generic learning container (such as `Courses`, `Learning` or a source root) that holds no unrelated videos.
-- Overrides are kept in library.json under `courses`: Make this a course, Not a course, Rename course and Set course root. They follow moves through phase 3's `carry`.
-- PDFs and text files inside the course folder are listed as course resources. Archives stay hidden, as everywhere else.
+Status: in progress on branch `phase-5-courses` (started from `phase-4-documents` on 2026-12-23, after the user asked to merge phase 4 and start phase 5).
 
-### 5.2 Progress and playback
-- Each lesson shows as done (from the existing `finished` flag), in progress or not started. A course page shows sections, lessons, the share completed and the total and remaining time, once durations are known.
-- Durations come from playback and from a background header-only probe through Qt metadata. No ffprobe is required.
-- Mark a lesson or a whole section watched or unwatched.
-- **Next lesson** follows course order across folders. Home's **Keep learning** row becomes one card per course, showing its next lesson and progress, instead of a list of loose videos.
-- Playback speed is remembered per course.
+| Step | Status | Notes |
+|---|---|---|
+| 1. `courses.py` detection, overrides, durations | Done | Detection by climbing section-like folder names, order, sections, resources, next lesson, summary; overrides in library.json `courses` follow folder renames (`folder_moves` requires the old folder gone and the new one present). meta.db schema 2 adds `duration` (ALTER TABLE, tags kept) read from MP4/MOV `mvhd` and MKV/WebM headers; videos of those types join the background reader. `Activity.lessons` and `set_finished`. Tests: phase 5 (generated course tree with real clips when ffmpeg is present). |
+| 2. Courses view, course page, Keep learning, next lesson, mark watched, speed | Done | Courses chip in Videos with course cards; `:course:<id>` results give the course page (lessons in course order, section names on each row, finished lessons full); header with Continue/Start, Mark watched (course or section), Rename (CoursePanel), Not a course or Remove course. Card menu: Mark as watched or not, Open course, Make this folder a course. Up next follows course order. Keep learning shows one card per unfinished course, most recently studied first. Speed is saved per course from the speed menu and [ ]. Tests: phase 5 library checks; UI test drives the Courses view, the page, Continue and Mark watched. |
+| 3. Bookmarks and notes (activity schema 4), note search, Markdown export | Done | activity.db schema 4 (backup `activity.db.bak-3`): `bookmarks` and `notes` tables, `notes_fts` (FTS5, accents folded) kept in step by triggers; both follow renames through `carry`. Video viewer: B adds a bookmark, Shift+N pauses and opens a note editor (Ctrl+Enter saves, Esc cancels, empty text deletes); the Bookmarks and notes panel (`ui/MarksPanel.qml`, button beside the speed) lists both by time, a row seeks, notes can be edited, both deleted. N no longer skips a lesson while typing a note; a closed editor hands the keyboard back (the UI test caught it keeping focus). Search in Home and Videos finds videos by their notes ("Note 1:05" with the snippet) and opening one starts at the note. Course menu: Export notes… writes Markdown (sections, lessons, `- [m:ss] note`; bookmarks are not exported) to a file chosen in a Save dialog that starts in Documents. Tests: phase 5 marks (CRUD, search, edits re-indexed, rename, restart, export, refusals) and the 3 to 4 upgrade; UI test drives B, Shift+N and the panel. A full local run once timed out on phase 3's live folder rename under load; phase 3 alone passed twice. |
+| 4. Folder label rules and topic chips | Done | library.json `rules` {folder: label} for Videos and Pictures, applied in `classify.describe` after automatic labels; the deepest rule wins and a file's own label wins over any rule; a picture label on a video folder changes nothing. Card menu **Label this folder** (labels plus Automatic, current rule checked); the notice offers **Undo** for 8 seconds (new `undoToast`). Rules follow folder renames. Rules change labels, not course membership: once a folder is a course, all its videos are lessons. Topics: `courses.TOPICS` keyword table (AI, Machine learning, Programming, Cloud, Game development, Quantum computing, Finance, NSE/BSE), whole-word matching on the course name and its folder and parent folder names, extended by library.json `topics`; course cards carry `topics`, and the Courses view shows a chip per topic found. Tests: phase 5 rules and topics; UI test drives Undo and the topic filter. |
+| 5. Docs, 0.10.0, Build | Done | VERSION 0.10.0, CHANGELOG, README.txt, README.md (Courses section, 3 new screenshots: courses, course-page, notes; shortcuts and data table). Screenshots found two fixes: note text color in the panel and "0 min" for times under a minute (now seconds). Build.bat: packaged selftest passed; release\Luma 134 MB, 599 files (0.9: 134 MB, 597). |
 
-### 5.3 Bookmarks and notes (user data)
-- Schema 3 of activity.db adds:
-  - `bookmarks(id, fid, ms, label, created)`;
-  - `notes(id, fid, ms, text, created, updated)`;
-  - an FTS5 table `notes_fts`. It stays in activity.db because notes are user data, unlike text.db.
-- In the video viewer, B adds a bookmark and N adds a note at the current time. Both are listed in a side panel; clicking one seeks to it.
-- Notes are searchable from Home search, under a "Notes" group in the results.
-- Export a course's notes as Markdown through a Save dialog the user confirms. The file goes where the user chooses and never into the course folder by default.
+### 5.0 What the code already has (read before planning, 2026-12-23)
+- Videos are labeled Movies, Knowledge & Learning or Unsorted by `classify.category` (folder names first, then the file name; `LEARN` and `UNIT` patterns). Manual labels are per file in library.json `labels`.
+- `activity.progress` has position, duration and `finished` per file; it follows moves. Schema 3 is taken by reading places, so bookmarks and notes are **schema 4** (backup `activity.db.bak-3`).
+- "Next video" is `views.nextInFolder`: the next file in the same folder only. Home's Keep learning row is the first 24 learning videos.
+- N is already "next video" in the viewer, so a note at the current time is **Shift+N**; B (bookmark) is free.
+- No video durations are known until a video has played. `meta.py` already walks MP4 boxes for tags; it can read `mvhd` for duration, and a small EBML reader can read MKV/WebM `Duration`. Both are header-only.
+- Music's album pages (`openAlbum`, a detail header and a list) are the pattern for a course page.
 
-### 5.4 Bulk classification and topics
-- Set the label for a folder: a folder rule in library.json `rules`, applied in the Agents.md order after manual labels. Per-file labels still win. An "Undo" notice is shown, and resetting to Automatic is always available.
-- Topic chips come from course and folder names through an editable keyword table, with no online lookup: AI, Machine learning, Programming, Cloud, Game development, Quantum computing, Finance and NSE/BSE.
+### 5.1 Detecting courses (`courses.py`, pure functions over the views)
+- Start from every folder that directly holds Knowledge & Learning videos. Climb to the parent while the current folder's name looks like a section (starts with a number, or with module, chapter, unit, section, part, week, day, lesson, lecture, session, class or topic) and the parent is still inside the source root. Where the climb stops is the course root. This keeps "Study/Python" and "Study/Rust" as two courses, and "Python/Module 1" and "Python/Module 2" as one.
+- A course needs at least 3 lessons in its subtree. Sections are the lesson folders' paths relative to the root ("Module 1", "Module 2 / Extras"); lessons at the root are the first section. Lessons are ordered by natural sort of their relative path.
+- Overrides in library.json `courses`: `add` (Make this a course, which also sets the root), `not` (Not a course), `names` (Rename course) and `speed` (playback speed per course). All are keyed by folder path, and a folder rename found by moves rewrites them (old prefix to new prefix, from the moved files' paths).
+- Resources: documents (PDF, Word, text...) inside the course folder, listed on the course page. Archives stay hidden.
+- Durations: meta.db gains `duration` (schema bump; meta.db is rebuildable) read from MP4/M4V/MOV `mvhd` and MKV/WebM `Duration`, header-only, by the existing background reader. Playback durations from `progress` fill the gaps.
+
+### 5.2 Courses view, course page and progress
+- Videos gets a **Courses** view next to the grid: one card per course with its name, lesson count, progress bar and next lesson. Topic chips filter it (5.4).
+- The course page (like an album page): name, "7 of 12 lessons", total and remaining time when durations are known, **Continue** (plays the next lesson), Mark section watched or unwatched, the lessons grouped by section with done, in progress or not started, and the resources.
+- Next lesson: the in-progress lesson if there is one, else the lesson after the most recently played finished one, else the first unfinished lesson in course order. Up next after a lesson ends follows course order across sections, instead of the folder only.
+- Mark a lesson or a section watched or unwatched (`activity.set_finished`).
+- Home's **Keep learning** becomes one card per course with its progress; clicking plays the next lesson, and See all opens the Courses view.
+- Playback speed is remembered per course and applied when one of its lessons starts.
+
+### 5.3 Bookmarks and notes (user data, activity.db schema 4)
+- Tables: `bookmarks(id, fid, ms, label, created)`, `notes(id, fid, ms, text, created, updated)` and `notes_fts` (FTS5, `unicode61 remove_diacritics 2`, kept in step with `notes`). They follow moves through `Activity.carry`.
+- In the video viewer, **B** adds a bookmark and **Shift+N** a note at the current time. A side panel lists both by time; clicking one seeks there; notes can be edited and deleted.
+- Search on Home and in Videos also finds notes: the lesson's card appears after name matches with "Note 12:34" and the note's words, and opening it seeks to that moment.
+- **Export notes** on the course page writes Markdown (course, sections, lessons, `[12:34] note`) through a Save dialog. The dialog starts in the user's Documents folder, never in the course folder.
+
+### 5.4 Folder label rules and topics
+- **Label this folder** (card menu and Manage folders): a rule in library.json `rules` {folder: label}, applied after automatic labels and before nothing else: a file's own manual label still wins. A notice offers Undo, and Automatic removes the rule. Rules follow folder renames like course overrides.
+- Topic chips come from course and folder names through a keyword table, with no online lookup: AI, Machine learning, Programming, Cloud, Game development, Quantum computing, Finance and NSE/BSE. The table lives in `courses.py` and can be extended through library.json `topics` {topic: [keywords]}.
 
 ### 5.5 Tests
-- A fixture course tree with modules and lessons named Lesson 1 to Lesson 12.
-- Check detection, ordering, next lesson across modules, completion, overrides, and bookmarks and notes surviving a course folder rename.
-- Check note search, Markdown export to a temporary folder, and the activity.db 2 to 3 migration.
+- `test_upgrade.py` phase 5 with a generated course tree: "Python course/Module 1..3/Lesson 1..12", lessons at a course root, two courses under one plain folder, a movie folder that must not become a course, PDFs as resources.
+- Checks: detection and roots, ordering (Lesson 2 before Lesson 10), next lesson across modules and after finished lessons, completion and remaining time, overrides (make, not, rename, speed) and their survival across a course folder rename, folder rules (per-file label wins, Undo), topics, durations from MP4 and MKV headers, bookmarks and notes CRUD, notes surviving a rename and a restart, note search, Markdown export to a temporary folder, activity.db 3 to 4 migration with backup.
+- `inspect_ui.py`: Courses view and course page render, Continue plays the next lesson, B and Shift+N add entries, the notes panel seeks, Keep learning shows course cards.
 
-**Done when:** these tests pass; Home shows course cards for the fixtures; notes survive a restart and a rename.
+**Done when:** these tests pass; Home shows course cards for the fixtures; notes survive a restart and a rename; Build.bat's selftest passes; the size grows by no more than 2 MB.
 
 ---
 
@@ -345,6 +362,22 @@ Safety, shared by all extractors:
 
 OCR for screenshots and scanned PDFs, local semantic search, face grouping with explicit consent, similar-photo detection, movie metadata from local NFO files, backup and restore of library.json and activity.db, multiple profiles, a guided physical-organization tool (only with the full Agents.md safeguards).
 
+## Phase 5 outcome (2026-12-24)
+
+- Done: `courses.py` (detection, order, sections, resources, next lesson, summary, topics, folder renames); meta.db schema 2 with video lengths from MP4/MOV and MKV/WebM headers; the Courses view, course page, Continue, Mark watched, rename, Not a course and Make this folder a course; Keep learning course cards; Up next in course order; speed per course; bookmarks and notes (activity schema 4, backup `activity.db.bak-3`) with the side panel, note search and Markdown export; folder label rules with Undo; topic chips.
+- Tests: `test_upgrade.py` phase 5 (courses, marks, rules, topics, meta and activity upgrades), `inspect_ui.py` (Courses view, page, Continue, Mark watched, B and Shift+N, panel, topic filter, Undo), `check.py`, lint and the packaged selftest pass. CI green on steps 1 to 3 at the time of writing. One full local run timed out on phase 3's live folder rename under load; phase 3 alone passed twice.
+- Size: 134 MB, 599 files; within the 2 MB budget.
+- Changed from the plan: folder rules change labels but not course membership (once a folder is a course, all its videos are lessons); bookmarks are not exported, only notes; the Undo notice is a new popup beside the plain notice.
+- Not done, moved on: dragging lessons to reorder (backlog); topic chips on Home (only in the Courses view).
+
+## Phase 4 outcome (2026-12-23)
+
+- Done: `docread.py` readers and previews for every document type; `textindex.py` with text.db, the background reader and the search thread; search inside documents with snippets and page, slide or sheet labels; `ui/PdfViewer.qml` (page jump, zoom, outline, find, remembered page) and Continue reading (activity schema 3, backup `activity.db.bak-2`); `ui/DocPreview.qml` (flow, sheet grid, slide cards); Open in app with `opener.py` checks.
+- Tests: `test_upgrade.py` phase 4 (readers, previews, opener, index, search, reading places, upgrade backup), `inspect_ui.py` (PDF reader, previews, Open in app, search hits), `check.py` and the source selftest pass. CI: step 6 green; step 5's UI test once timed out waiting 4 s for document reading on a slow runner, so those waits now allow 30 s.
+- Speed: name search answers in 0.1 ms on the window side; document matches arrive in 46 ms median on 5,000 documents (budget decision in 4.4: content search runs on its own thread). Reading runs at about 48 documents a second; text.db takes about 0.8 bytes per character.
+- Changed from the plan: matches inside documents go under the name matches instead of their own group; the PDF reader exists only while a PDF is open (Qt keeps a loaded PDF locked); Open in app also refuses RTF embedded objects, PDF JavaScript and launch actions, and old Office files with macro storage, beyond the type list in 4.5.
+- Not done, moved on: OCR for scanned PDFs (ideas list); the 12 ms per missing file seen in the tag reader during the benchmark (phase 6 polish).
+
 ## Phase 3 outcome (2026-12-23)
 
 - Done: git repository with a baseline commit; `desktop.py` split into `classify.py`, `subtitles.py`, `views.py`, `playqueue.py`, `playlists.py`, `moves.py` and `library.py`; `test_upgrade.py` split into `phase_0()` to `phase_3()`; moves followed by live notices and by rescans; pending moves saved in index.db; playlist order, move, remove, rename and delete; the play queue restored after a restart.
@@ -376,6 +409,6 @@ OCR for screenshots and scanned PDFs, local semantic search, face grouping with 
 1. Settled: phase order approved by starting phase 3.
 5. Settled: phase 3 merged to `main` as PR #1 by the user.
 2. Done: `git init`. Still open: move old ZIPs, logs and screenshots into `archive/` (not deleted)? Git already ignores them.
-3. Should "Open with default app" exist (phase 4, step 6), or should Copy path stay the only way out?
+3. Settled 2026-12-23: "Open with default app" built in phase 4 step 6 (the user said to implement the pending steps), with confirmation and code checks.
 6. Phase 4: is 1 GB a good default budget for text.db (the searchable text of documents)?
 4. Phase 8 installer: portable ZIP only, or also a per-user installer, which adds a build tool?

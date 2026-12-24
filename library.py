@@ -5,23 +5,25 @@ import time
 import threading
 from pathlib import Path
 
-from PySide6.QtGui import QImage, QImageReader, QGuiApplication
+from PySide6.QtGui import QImage, QImageReader, QGuiApplication, QDesktopServices
 from PySide6.QtCore import QObject, Slot, Signal, QUrl, QTimer
 from PySide6 import QtQuick, QtMultimedia
 
 import app
+import courses as course_rules
 import docread
 import meta as metadata
+import opener
 import textindex
 import watch
 import subtitles as subtitle_files
 from activity import Activity
-from classify import SECTIONS, BROWSABLE, describe
+from classify import SECTIONS, BROWSABLE, RULED, describe
 from playqueue import PlayQueue
 from playlists import Playlists, valid_name
 from sound import Equalizer
 from thumbs import Thumbs
-from views import Views, Timeline
+from views import Views, Timeline, clock
 from version import VERSION
 
 PREMAKE_DELAY = 20000        # ms after the library loads or changes
@@ -51,6 +53,8 @@ class Library(QObject, Views, PlayQueue, Playlists):
     filesMoved = Signal("QVariantMap")       # old fid -> new fid, after user data followed moved files
     textProgress = Signal("QVariantMap")     # document reading progress changed
     contentReady = Signal()                  # documents matching the search by their contents arrived
+    previewReady = Signal(str, "QVariantMap")   # fid, what docread.preview found
+    _previewDone = Signal(str, object)
     _contentFound = Signal(str, object)      # from the search thread: text, hits
 
     def __init__(self):
@@ -127,6 +131,9 @@ class Library(QObject, Views, PlayQueue, Playlists):
         self.content_version = self.texts.version
         self.searcher = textindex.Searcher(self.texts, self._contentFound.emit)
         self._contentFound.connect(self.content_found)
+        self.previews = {}                   # fid -> (size, modified, preview), the last few opened
+        self.preview_wanted = ""
+        self._previewDone.connect(self.preview_done)
 
     def setup(self, engine):
         engine.rootContext().setContextProperty("library", self)
@@ -186,6 +193,210 @@ class Library(QObject, Views, PlayQueue, Playlists):
             return ""
         except (KeyError, OSError, ValueError, RuntimeError):
             return "File unavailable. Reconnect the drive and rescan."
+
+    # ------------------------------------------------------------ courses (user choices)
+
+    def save_courses(self, courses):
+        """Store library.json `courses`; returns "" or what went wrong (the old state is kept)."""
+        before = app.state
+        app.state = dict(before, courses=courses)
+        try:
+            app.save()
+        except OSError:
+            app.state = before
+            return "Luma could not save this change. Check that its folder is writable."
+        self.course_epoch = getattr(self, "course_epoch", 0) + 1
+        return ""
+
+    @Slot(str, str, str, result=str)
+    def courseChange(self, action, folder, value):
+        """make: Make this a course; unmake: undo it; not: Not a course; allow: undo that; name: Rename course
+        (an empty name restores the folder's). Returns "" or what went wrong."""
+        if not folder or not any(course_rules.inside(folder, r) for r in app.state["roots"]):
+            return "That folder is not in your library."
+        c = {k: (list(v) if isinstance(v, list) else dict(v)) for k, v in (app.state.get("courses") or {}).items()}
+        k = course_rules.key(folder)
+
+        def without(field):
+            return [p for p in c.get(field, []) if course_rules.key(p) != k]
+        if action == "make":
+            c["add"] = without("add") + [folder]
+            c["not"] = without("not")
+        elif action == "unmake":
+            c["add"] = without("add")
+        elif action == "not":
+            c["not"] = without("not") + [folder]
+            c["add"] = without("add")
+        elif action == "allow":
+            c["not"] = without("not")
+        elif action == "name":
+            names = {p: n for p, n in c.get("names", {}).items() if course_rules.key(p) != k}
+            if value.strip():
+                names[folder] = value.strip()[:120]
+            c["names"] = names
+        else:
+            return "Unknown change."
+        return self.save_courses({f: v for f, v in c.items() if v})
+
+    @Slot(str, float)
+    def setCourseSpeed(self, fid, rate):
+        """Remember the playback speed for the course a lesson belongs to."""
+        course = self.course_of(fid)
+        if not course or not 0.25 <= rate <= 4:
+            return
+        c = dict(app.state.get("courses") or {})
+        speed = {p: v for p, v in c.get("speed", {}).items() if course_rules.key(p) != course["id"]}
+        if rate != 1:
+            speed[course["root"]] = rate
+        c["speed"] = speed
+        self.save_courses({f: v for f, v in c.items() if v})
+
+    @Slot(str, bool)
+    def setWatched(self, fid, done):
+        """Mark one video watched or not, from its card menu."""
+        if fid in self.by_id:
+            self.activity.set_finished([fid], done)
+
+    @Slot(str, str, bool)
+    def markWatched(self, cid, section, done):
+        """Mark a whole course (section "*"), one of its sections, or one lesson (section = its fid) watched or
+        unwatched."""
+        course = self.course_by_id().get(cid)
+        if not course:
+            return
+        if section == "*":
+            fids = [i["fid"] for i in course["lessons"]]
+        else:
+            fids = next(([i["fid"] for i in s["lessons"]] for s in course["sections"] if s["name"] == section),
+                        [section] if any(i["fid"] == section for i in course["lessons"]) else [])
+        self.activity.set_finished(fids, done)
+
+    # ------------------------------------------------------------ folder label rules
+
+    @Slot(str, str, result='QVariantMap')
+    def folderLabel(self, folder, label):
+        """Label every video or picture in a folder and below it; "" removes the folder's rule.
+        Returns {error, previous}: previous is the rule's old label, for Undo."""
+        key = os.path.normcase(folder)
+        if not folder or not app.inside(key, [os.path.normcase(r) for r in app.state["roots"]]):
+            return dict(error="That folder is not in your library.", previous="")
+        if label and not any(label in SECTIONS[s] for s in RULED):
+            return dict(error="Unknown label.", previous="")
+        rules = dict(app.state.get("rules") or {})
+        same = [f for f in rules if os.path.normcase(f) == key]
+        previous = rules.pop(same[0]) if same else ""
+        if label:
+            rules[folder] = label
+        old = app.state
+        app.state = dict(old, rules=rules)
+        if not rules:
+            app.state.pop("rules")
+        try:
+            app.save()
+        except (OSError, ValueError):
+            app.state = old
+            return dict(error="Could not save changes. Check the folder and permissions.", previous="")
+        inside = os.path.join(key, "")
+        for fid, item in self.by_id.items():
+            if os.path.normcase(item["path"]).startswith(inside):
+                item.update(describe(fid, app.files[fid]))
+        self.sorted.clear()
+        self.course_epoch = getattr(self, "course_epoch", 0) + 1       # labels decide which videos are lessons
+        return dict(error="", previous=previous)
+
+    @Slot(str, result=str)
+    def folderRule(self, folder):
+        """The label a rule gives this exact folder, or ""."""
+        key = os.path.normcase(folder)
+        return next((v for f, v in (app.state.get("rules") or {}).items() if os.path.normcase(f) == key), "")
+
+    # ------------------------------------------------------------ bookmarks and notes
+
+    @Slot(str, str, int, str, result=int)
+    def addMark(self, kind, fid, ms, text):
+        """Add a bookmark or a note at ms in a video. Returns its id, or 0 when nothing was saved."""
+        if fid not in self.by_id:
+            return 0
+        return self.activity.add_mark(kind, fid, ms, text)
+
+    @Slot(int, str, result=bool)
+    def editNote(self, note_id, text):
+        return self.activity.edit_note(note_id, text)
+
+    @Slot(str, int, result=bool)
+    def deleteMark(self, kind, mark_id):
+        return self.activity.delete_mark(kind, mark_id)
+
+    @Slot(str, result='QVariantList')
+    def marks(self, fid):
+        return [dict(m, time=clock(m["ms"])) for m in self.activity.marks(fid)]
+
+    @Slot(str, result=str)
+    def notesMarkdown(self, cid):
+        """A course's notes as Markdown: sections, lessons, and each note with its time."""
+        course = self.course_by_id().get(cid)
+        if not course:
+            return ""
+        notes = self.activity.notes_of(i["fid"] for i in course["lessons"])
+        lines = [f"# {course['name']}", ""]
+        named = len(course["sections"]) > 1 or course["sections"][0]["name"]
+        for section in course["sections"]:
+            lessons = [i for i in section["lessons"] if i["fid"] in notes]
+            if not lessons:
+                continue
+            if named:
+                lines += [f"## {section['name'] or course['name']}", ""]
+            for item in lessons:
+                lines += [f"{'###' if named else '##'} {item['name'].rsplit('.', 1)[0]}", ""]
+                for ms, text in notes[item["fid"]]:
+                    body = text.replace("\r\n", "\n").split("\n")
+                    lines.append(f"- [{clock(ms)}] {body[0]}")
+                    lines += [f"  {more}" for more in body[1:]]
+                lines.append("")
+        return "\n".join(lines).rstrip() + "\n" if notes else ""
+
+    @Slot(str, QUrl, result=str)
+    def exportNotes(self, cid, target):
+        """Write a course's notes to the file the user chose in the Save dialog. Returns "" or what went wrong."""
+        text = self.notesMarkdown(cid)
+        if not text:
+            return "This course has no notes yet."
+        path = Path(target.toLocalFile()) if target.isLocalFile() else None
+        if not path or not path.name:
+            return "Choose a file to save to."
+        try:
+            path.write_text(text, encoding="utf-8")
+        except OSError:
+            return "Luma could not write that file. Choose another folder."
+        return ""
+
+    # Tests replace this, so no real app is started.
+    launch = staticmethod(QDesktopServices.openUrl)
+
+    @Slot(str, result="QVariantMap")
+    def openCheck(self, fid):
+        """Whether a document may be opened in its default app: {ok, kind, reason}."""
+        try:
+            path = app.checked_path(fid)
+        except (KeyError, OSError, ValueError, RuntimeError):
+            return {"ok": False, "kind": "", "reason": "File unavailable. Reconnect the drive and rescan."}
+        ok, kind, reason = opener.check(path)
+        return {"ok": ok, "kind": kind, "reason": reason}
+
+    @Slot(str, result=str)
+    def openExternally(self, fid):
+        """Hand a document to its default app, after the window asked. Checked again here: the file may have
+        changed since the question. Returns "" or what went wrong."""
+        try:
+            path = app.checked_path(fid)
+        except (KeyError, OSError, ValueError, RuntimeError):
+            return "File unavailable. Reconnect the drive and rescan."
+        ok, _, reason = opener.check(path)
+        if not ok:
+            return reason
+        if not self.launch(QUrl.fromLocalFile(str(path))):
+            return "Windows has no app set to open this type of file."
+        return ""
 
     @Slot()
     def flush(self):
@@ -275,7 +486,7 @@ class Library(QObject, Views, PlayQueue, Playlists):
             return None
         if item["title"].lower() in {"cover.jpg","cover.png","folder.jpg","front.jpg","cover.jpeg","folder.png"}:
             self.art[item["folder"]] = fid
-        if item["section"] in ("Pictures", "Music"):
+        if item["section"] in ("Pictures", "Music") or (item["section"] == "Videos" and item["ext"] in metadata.VIDEO_EXT):
             known = self.known.get(fid)
             fresh = known and known["size"] == item["size"] and known["modified"] == item["modified"]
             self.apply_meta(item, known if fresh else None)
@@ -518,12 +729,17 @@ class Library(QObject, Views, PlayQueue, Playlists):
             if record:
                 paths[path] = record[0]
         lists = app.state["lists"]
-        if any(f in moved for f in labels) or any(p in paths for songs in lists.values() for p in songs):
+        # Course overrides and folder rules name folders: they follow folders that were renamed or moved whole.
+        folders = course_rules.rewrite_folders(app.state.get("courses"), app.state.get("rules"),
+                                               course_rules.folder_moves(paths.items()))
+        if any(f in moved for f in labels) or any(p in paths for songs in lists.values() for p in songs) or folders:
             before = app.state
             relabeled = {f: v for f, v in labels.items() if f not in moved}
             relabeled.update((moved[f], v) for f, v in labels.items() if f in moved)
             app.state = dict(before, labels=relabeled,
                              lists={name: [paths.get(p, p) for p in songs] for name, songs in lists.items()})
+            if folders:
+                app.state["courses"], app.state["rules"] = folders
             try:
                 app.save()
             except OSError:
@@ -541,8 +757,12 @@ class Library(QObject, Views, PlayQueue, Playlists):
     # ------------------------------------------------------------ media details
 
     def apply_meta(self, item, known):
-        """Fill photo dates and song tags. Untagged songs fall back to their names and folders."""
+        """Fill photo dates, song tags and video durations. Untagged songs fall back to their names and folders."""
         known = known or {}
+        if item["section"] == "Videos":
+            item["duration"] = known.get("duration") or 0
+            self.find[item["fid"]] = item["path"].casefold()
+            return
         if item["section"] == "Pictures":
             item["taken"] = known.get("taken") or item["modified"]
             self.find[item["fid"]] = item["path"].casefold()
@@ -681,6 +901,7 @@ class Library(QObject, Views, PlayQueue, Playlists):
     def change(self, action, value="", fid=""):
         import copy
         old = copy.deepcopy(app.state)
+        self.course_epoch = getattr(self, "course_epoch", 0) + 1       # labels and folders decide courses
         try:
             if action == "stop":
                 app.stop.set()
@@ -758,16 +979,37 @@ class Library(QObject, Views, PlayQueue, Playlists):
         except (KeyError, OSError, ValueError, RuntimeError):
             return QUrl()
 
-    @Slot(str, result=str)
-    def preview(self, fid):
+    @Slot(str)
+    def requestPreview(self, fid):
+        """Prepare a document's preview on its own thread; previewReady brings it. The window never waits."""
         self.text_reader.first(fid)
+        self.preview_wanted = fid
         try:
             p = app.checked_path(fid)
-            if p.suffix.lower() in ".txt .md .csv .json .log .docx .xlsx .pptx".split():
-                return app.preview(p, p.suffix[1:].lower()) or "No readable text."
-        except Exception:
-            pass
-        return "Preview unavailable. Copy the path to open this file in a trusted application."
+            st = p.stat()
+        except (KeyError, OSError, ValueError, RuntimeError):
+            QTimer.singleShot(0, lambda: self.previewReady.emit(fid, {
+                "kind": "error", "note": "This file is not available. Its drive may be disconnected."}))
+            return
+        cached = self.previews.get(fid)
+        if cached and cached[:2] == (st.st_size, st.st_mtime_ns):
+            QTimer.singleShot(0, lambda: self.previewReady.emit(fid, cached[2]))
+            return
+
+        def work():
+            try:
+                out = docread.preview(p)
+            except Exception:                      # never let a bad file take a thread's error to the window
+                out = {"kind": "error", "note": "This file could not be read."}
+            self._previewDone.emit(fid, (st.st_size, st.st_mtime_ns, out))
+        threading.Thread(target=work, name="preview", daemon=True).start()
+
+    def preview_done(self, fid, result):
+        self.previews[fid] = result
+        while len(self.previews) > 6:
+            self.previews.pop(next(iter(self.previews)))
+        if fid == self.preview_wanted:
+            self.previewReady.emit(fid, result[2])
 
     @Slot(str)
     def copy(self, text):
