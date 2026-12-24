@@ -12,9 +12,9 @@ Last updated: 2026-12-23. Phase 3 is built on branch `phase-3-durable`; phases 4
 | 2 | 0.7 | Live folders and a lighter app | Shipped |
 | 3 | 0.8 | Nothing gets lost: version control, file identity across renames, playlists and queue | Shipped: v0.8.0 on GitHub |
 | R | - | Git, GitHub and release pipeline: see RELEASE_PLAN.md | Pipeline live, v0.8.0 published; ruleset not applied yet |
-| 4 | 0.9 | Documents you can find: full-text search and better document viewers | Done: ships as v0.9.0 when `phase-4-documents` is merged |
-| 5 | 0.10 | Courses: lessons, progress, bookmarks and notes | Built on `phase-5-courses` (0.10.0), waiting for its pull request |
-| 6 | 0.11 | Polish: picture-in-picture, codec messages, more photo dates, artist pictures | Planned |
+| 4 | 0.9 | Documents you can find: full-text search and better document viewers | Shipped in v0.10.0 (no separate v0.9.0 release) |
+| 5 | 0.10 | Courses: lessons, progress, bookmarks and notes | Shipped: v0.10.0 (PR #6, with phase 4) |
+| 6 | 0.11 | Polish: picture-in-picture, codec messages, more photo dates, artist pictures | In progress on `phase-6-polish` |
 | 7 | 0.12 | Storage insight: duplicates and space, report only | Planned |
 | 8 | 1.0 | Stabilize and ship | Planned |
 
@@ -325,6 +325,48 @@ Status: in progress on branch `phase-5-courses` (started from `phase-4-documents
 - **Paused scan survives closing:** store the walk frontier (folders still to list) and the partial results in index.db's scans table. The next launch offers Resume; otherwise it runs a normal scan.
 - **Sleep timer for music** (15, 30, 60 min or end of track), because it is cheap and often asked for.
 - **Tests:** HEIC, PNG and WebP date fixtures built in code; a picture-in-picture window opened and closed offscreen; error-message text for a corrupt video; paused scan resume across a simulated restart.
+
+### Steps (branch `phase-6-polish`, from main after v0.10.0)
+
+| Step | Status | Notes |
+|---|---|---|
+| 1. Photo dates for HEIC/HEIF, PNG and WebP; meta.db schema 3 | Done | `meta.read_png` (IHDR size, eXIf, tEXt/iTXt Creation Time in EXIF, ISO or RFC 1123 form; compressed iTXt ignored), `read_webp` (VP8X size, EXIF chunk with or without the Exif prefix), `read_heif` (meta box only: iinf Exif item, iloc versions 0 to 2 with one extent, largest ispe; mdat is never read beyond the Exif item). `read_photo` picks the reader by signature, not extension. meta.db schema 3 adds `version`; PNG, WebP, HEIC, HEIF and AVIF rows from before are read once more. Tests: phase 6 fixtures built in code, hostile and truncated files, and the 2 to 3 upgrade. The tag reader's slowness on missing files was not in path checks (0.04 ms each); left in the backlog. |
+| 2. ASS/SSA subtitle text | Next | |
+| 3. Artist pictures | | |
+| 4. Unplayable files: a clear message and a marked card | | |
+| 5. Picture-in-picture | | |
+| 6. Music sleep timer | | |
+| 7. A paused scan survives closing | | |
+| 8. Docs, 0.11.0, Build | | |
+
+### 6.0 What the code already has (read before planning, 2026-12-24)
+- `meta.read_photo` reads JPEG APP1 and TIFF/DNG EXIF only (`PHOTO_EXT`). Every picture is already queued for the metadata reader, so PNG, WebP and HEIC files have meta.db rows with no date; their size and time match, so they would never be read again. meta.db therefore goes to **schema 3** with a `version` column: a picture row of these types written before version 3 is stale and read once more. meta.db stays rebuildable, so no backup.
+- `subtitles.parse_subtitles` handles SRT and WebVTT; `beside` lists only `.srt` and `.vtt`.
+- Artist cards (`Initials`) never show a picture; albums use embedded art, then `folder.jpg`/`cover.jpg` in the album folder (`self.art`).
+- The viewer shows one line, "Unsupported or unreadable file", for any media error, with no reason, and cards are not marked.
+- Scans keep no state on disk until they finish: `app.walk` holds its `pending` folder stack in memory. Pause is an in-memory `threading.Event`.
+- There is no second window; the viewer is a `Panel` in the main window and owns `video`'s `VideoOutput`.
+
+### 6.1 Design notes
+- **Photo dates:**
+  - PNG: walk chunks up to IDAT; `eXIf` holds a TIFF block; `tEXt`/`iTXt` "Creation Time" holds a date string (RFC 1123 or EXIF style).
+  - WebP: RIFF chunks; `EXIF` holds TIFF, with or without an "Exif\\0\\0" prefix; `VP8X` gives the size.
+  - HEIC/HEIF/AVIF: ISO BMFF `meta` box, then `iinf`/`infe` finds the item of type `Exif`, and `iloc` gives its offset and length. The payload starts with a 4-byte offset to the TIFF header. Only boxes are read; at most 256 KB of Exif. `ispe` gives the size.
+  - Everything is bounded: 64 chunks or boxes, and lengths checked against the file size.
+- **ASS/SSA:** `[Events]` with its `Format:` line; `Dialogue:` lines split into the format's fields, with Text last (it may contain commas). Override blocks `{...}` are removed, `\\N` and `\\n` become new lines, and `\\h` becomes a space. Comments are skipped.
+- **Artist pictures:** `artist.jpg`, `artist.png` or `folder.jpg` in the folder above an artist's album folders, when all of that artist's albums share it; otherwise the first album cover; initials last. These are looked up once per music view build, from the index, with no disk reads.
+- **Unplayable files:**
+  - map `MediaPlayer.error` and the file extension to a plain reason (format not supported, file damaged or incomplete, cannot be read);
+  - show the container and, when the player reports them, the video and audio codecs;
+  - offer Show in folder and Copy path;
+  - failed fids are remembered for the session (`library.markUnplayable`), and their cards show a small badge.
+- **Picture-in-picture:** a frameless `Window` (Qt.Tool, WindowStaysOnTopHint) with its own `VideoOutput`. The player's `videoOutput` moves between the viewer and the small window, so playback keeps going. Controls: play/pause, back to the viewer, close (which stops the video). Size 400 x 225, bottom right of the screen, draggable.
+- **Sleep timer:** a Dock menu with 15, 30 and 60 minutes and End of track. When it runs out, music fades over 5 seconds and pauses. Shown as a small countdown; cancelled from the same menu.
+- **Paused scan:** pausing saves `{roots, pending folders, found files, seen, failed}` to `scan.json` beside index.db (atomic write); closing while paused keeps it. On the next start, if `scan.json` matches the current roots, the scan line offers Resume (continue the walk from the saved stack) or Scan again (discard). Any problem with the file means a normal scan. A finished or cancelled scan deletes the file.
+- **Tag reader slowness for missing files** (noted in phase 4): look at it during step 1, and fix it if it is cheap.
+
+### 6.2 Done when
+All phase 6 tests pass (`test_upgrade.py` phase 6, `inspect_ui.py`), Build.bat's selftest passes, the size grows by no more than 2 MB, and this file records the outcome.
 
 ---
 

@@ -488,7 +488,8 @@ class Library(QObject, Views, PlayQueue, Playlists):
             self.art[item["folder"]] = fid
         if item["section"] in ("Pictures", "Music") or (item["section"] == "Videos" and item["ext"] in metadata.VIDEO_EXT):
             known = self.known.get(fid)
-            fresh = known and known["size"] == item["size"] and known["modified"] == item["modified"]
+            fresh = known and known["size"] == item["size"] and known["modified"] == item["modified"] and not (
+                item["ext"] in metadata.NEWER_PHOTO and (known.get("version") or 0) < 3)   # dates readable since 0.11
             self.apply_meta(item, known if fresh else None)
             if not fresh:
                 jobs.append((fid, item["ext"], item["size"], item["modified"], item["folder"], item["name"]))

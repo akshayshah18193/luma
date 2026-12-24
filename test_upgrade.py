@@ -82,6 +82,18 @@ def id3(title, artist, album, track, cover=None):
 
 
 def exif_jpeg(stamp, camera):
+    tiff = exif_tiff(stamp, camera)
+    image = QImage(80, 60, QImage.Format_RGB32)
+    image.fill(QColor("#3070a0"))
+    buffer = QBuffer()
+    buffer.open(QIODevice.WriteOnly)
+    image.save(buffer, "JPG")
+    raw = bytes(buffer.data())
+    return raw[:2] + b"\xff\xe1" + struct.pack(">H", len(tiff) + 8) + b"Exif\x00\x00" + tiff + raw[2:]
+
+
+def exif_tiff(stamp, camera):
+    """A little-endian TIFF block with make, model and DateTimeOriginal."""
     make, model, stamp = b"Acme\x00", camera.encode() + b"\x00", stamp.encode() + b"\x00"
     data_off = 8 + 2 + 3 * 12 + 4
     exif_off = data_off + len(make) + len(model)
@@ -90,13 +102,7 @@ def exif_jpeg(stamp, camera):
     tiff += struct.pack("<HHII", 0x0110, 2, len(model), data_off + len(make))
     tiff += struct.pack("<HHII", 0x8769, 4, 1, exif_off) + struct.pack("<I", 0) + make + model
     tiff += struct.pack("<H", 1) + struct.pack("<HHII", 0x9003, 2, len(stamp), exif_off + 18) + struct.pack("<I", 0) + stamp
-    image = QImage(80, 60, QImage.Format_RGB32)
-    image.fill(QColor("#3070a0"))
-    buffer = QBuffer()
-    buffer.open(QIODevice.WriteOnly)
-    image.save(buffer, "JPG")
-    raw = bytes(buffer.data())
-    return raw[:2] + b"\xff\xe1" + struct.pack(">H", len(tiff) + 8) + b"Exif\x00\x00" + tiff + raw[2:]
+    return tiff
 
 
 # ---------------------------------------------------------------- phase 0: 0.4 to 0.5 foundations
@@ -1448,6 +1454,129 @@ def check_marks_upgrade():
         assert db.execute("SELECT count(*) FROM sqlite_master WHERE name = 'notes'").fetchone()[0] == 0
     db.close()
     print("Phase 5 activity upgrade OK: backup kept, data kept, notes searchable")
+
+
+def png_chunk(kind, data):
+    import zlib
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+
+def png_with(*chunks):
+    """A real 64 x 64 PNG with extra chunks placed after IHDR."""
+    raw = png("#40a070")
+    return raw[:33] + b"".join(chunks) + raw[33:]
+
+
+def webp_with(exif, prefix=True):
+    """A WebP container with VP8X (640 x 480) and an EXIF chunk. The image data is not needed to read dates."""
+    vp8x = b"VP8X" + struct.pack("<I", 10) + b"\x08\x00\x00\x00" + (639).to_bytes(3, "little") + (479).to_bytes(3, "little")
+    data = (b"Exif\x00\x00" if prefix else b"") + exif
+    chunk = b"EXIF" + struct.pack("<I", len(data)) + data + (b"\x00" if len(data) & 1 else b"")
+    body = b"WEBP" + vp8x + chunk
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def heic_with(exif, iloc_version=0, brand=b"heic"):
+    """An ISO BMFF file with ftyp, a meta box (iinf with an Exif item, iloc, ispe) and the Exif item in mdat."""
+    def box(kind, payload):
+        return struct.pack(">I", 8 + len(payload)) + kind + payload
+    def full(kind, version, payload):
+        return box(kind, bytes([version, 0, 0, 0]) + payload)
+    item = struct.pack(">I", 6) + b"Exif\x00\x00" + exif
+    infe_image = full(b"infe", 2, struct.pack(">HH", 1, 0) + b"hvc1" + b"\x00")
+    infe_exif = full(b"infe", 2, struct.pack(">HH", 2, 0) + b"Exif" + b"\x00")
+    iinf = full(b"iinf", 0, struct.pack(">H", 2) + infe_image + infe_exif)
+    ispe = full(b"ispe", 0, struct.pack(">II", 4032, 3024))
+    small = full(b"ispe", 0, struct.pack(">II", 320, 240))
+    iprp = box(b"iprp", box(b"ipco", small + ispe))
+    ftyp = box(b"ftyp", brand + b"\x00\x00\x00\x00mif1" + brand)
+    def iloc(offset):
+        if iloc_version == 0:
+            body = bytes([0x44, 0x00]) + struct.pack(">H", 1) + struct.pack(">HHH", 2, 0, 1) + struct.pack(">II", offset, len(item))
+        else:
+            body = bytes([0x44, 0x00]) + struct.pack(">H", 1) + struct.pack(">HHHH", 2, 0, 0, 1) + struct.pack(">II", offset, len(item))
+        return full(b"iloc", iloc_version, body)
+    head = len(ftyp) + len(full(b"meta", 0, iinf + iloc(0) + iprp)) + 8
+    meta = full(b"meta", 0, iinf + iloc(head) + iprp)
+    return ftyp + meta + box(b"mdat", item)
+
+
+def phase_6():
+    """Polish: photo dates for PNG, WebP and HEIF; ..."""
+    check_photo_dates()
+
+
+def check_photo_dates():
+    """PNG eXIf and Creation Time, WebP EXIF, HEIC/AVIF Exif items; hostile files; meta.db 2 -> 3 re-reads them."""
+    import io
+    import sqlite3
+    import meta
+    from library import Library
+    day = lambda t: time.localtime(t)[:3]
+    tiff = exif_tiff("2018:05:12 10:15:00", "Acme Shot 7")
+    def read(data, ext):
+        out, _ = (meta.read_photo(io.BytesIO(data), len(data)), None)
+        return out
+    found = read(png_with(png_chunk(b"eXIf", tiff)), "png")
+    assert day(found["taken"]) == (2018, 5, 12) and found["camera"] == "Acme Shot 7" and found["width"] == 64, found
+    found = read(png_with(png_chunk(b"tEXt", b"Creation Time\x00Sat, 12 May 2018 10:15:00 +0000")), "png")
+    assert day(found["taken"]) in ((2018, 5, 12), (2018, 5, 11), (2018, 5, 13)) and "camera" not in found, found
+    found = read(png_with(png_chunk(b"iTXt", b"Creation Time\x00\x00\x00en\x00\x002019-07-04T08:30:00")), "png")
+    assert day(found["taken"]) == (2019, 7, 4), found
+    found = read(png_with(png_chunk(b"iTXt", b"Creation Time\x00\x01\x00\x00\x00x\x9c")), "png")      # compressed: ignored
+    assert "taken" not in found
+    found = read(webp_with(tiff), "webp")
+    assert day(found["taken"]) == (2018, 5, 12) and (found["width"], found["height"]) == (640, 480), found
+    assert day(read(webp_with(tiff, prefix=False), "webp")["taken"]) == (2018, 5, 12)
+    for version in (0, 1):
+        found = read(heic_with(tiff, version), "heic")
+        assert day(found["taken"]) == (2018, 5, 12) and (found["width"], found["height"]) == (4032, 3024), (version, found)
+    assert day(read(heic_with(tiff, brand=b"avif"), "avif")["taken"]) == (2018, 5, 12)
+
+    # Hostile or broken files give fewer details, never an error.
+    good = heic_with(tiff)
+    broken = [good[:60], good[:-10], good.replace(b"iloc", b"iloX"), b"\x00\x00\x00\x01ftyp" + b"\xff" * 16,
+              png_with(struct.pack(">I", 0x7FFFFFFF) + b"eXIf"), webp_with(tiff)[:30], b"RIFF\xff\xff\xff\xffWEBPVP8X",
+              good.replace(struct.pack(">I", 6) + b"Exif", struct.pack(">I", 0xFFFFFFF0) + b"Exif")]
+    for data in broken:
+        found = read(data, "heic")
+        assert "taken" not in found or found["taken"] > 0
+    assert meta.parse_any_time("2019:07:04 08:30:00") and meta.parse_any_time("nonsense") == 0.0
+    assert meta.parse_any_time("1850-01-01") == 0.0
+
+    # meta.db 2 -> 3: PNG, WebP and HEIC rows from before are read again once; JPEG rows are kept.
+    p6 = use_profile("Phase6 dates") / "Photos"
+    p6.mkdir()
+    (p6 / "a.png").write_bytes(png_with(png_chunk(b"eXIf", tiff)))
+    (p6 / "b.heic").write_bytes(heic_with(tiff))
+    (p6 / "c.webp").write_bytes(webp_with(tiff))
+    (p6 / "d.jpg").write_bytes(exif_jpeg("2016:01:02 09:00:00", "Acme Shot 5"))
+    app.state["roots"] = [str(p6)]
+    app.scan(app.state["roots"])
+    with sqlite3.connect(app.home / "meta.db") as db:
+        db.execute("create table meta(fid text primary key, size integer, modified real, taken real, width integer, "
+                   "height integer, camera text, title text, artist text, album text, albumartist text, track integer, "
+                   "disc integer, year integer, art text, duration integer) without rowid")
+        for fid, record in app.files.items():
+            taken = 1e9 if record[2] == "jpg" else None          # a JPEG row that must not be read again
+            db.execute("insert into meta(fid, size, modified, taken) values (?, ?, ?, ?)", (fid, record[3], record[4], taken))
+        db.execute("pragma user_version=2")
+    db.close()
+    lib = Library()
+    lib.refresh()
+    wait(lambda: not lib.reader.busy and not lib.pending, "metadata reader", 30)
+    lib.refresh()
+    taken = {i["name"]: i["taken"] for i in lib.pools["Pictures"]}
+    for name in ("a.png", "b.heic", "c.webp"):
+        assert day(taken[name]) == (2018, 5, 12), (name, taken)
+    assert taken["d.jpg"] == 1e9, "a JPEG row from schema 2 is kept"
+    lib.shutdown()
+    with sqlite3.connect(app.home / "meta.db") as db:
+        assert db.execute("pragma user_version").fetchone()[0] == 3
+        assert {v for (v,) in db.execute("select version from meta where taken > 1e9")} == {3}
+    db.close()
+    print("Phase 6 photo dates OK: PNG eXIf and Creation Time, WebP EXIF, HEIC and AVIF Exif items, hostile files,"
+          " meta.db 2 to 3")
 
 
 PHASES = {name[6:]: fn for name, fn in globals().items() if name.startswith("phase_") and callable(fn)}
