@@ -102,11 +102,68 @@ def inside(key, folders):
     return any(key == f or key.startswith(os.path.join(f, '')) for f in folders)
 
 
-def proceed():
-    """Hold here while paused. False once the scan is cancelled."""
+cancelled=threading.Event()  # Cancel, unlike closing Luma, also forgets a saved paused scan
+checkpoint=None              # set by a running scan: saves where it is when it pauses, so closing Luma keeps it
+
+
+def proceed(current=None):
+    """Hold here while paused. False once the scan is cancelled. current is a folder being listed, which a
+    saved scan lists again on resume."""
+    if pause.is_set() and not stop.is_set() and checkpoint:
+        checkpoint(current)
     while pause.is_set() and not stop.is_set():
         stop.wait(0.2)
     return not stop.is_set()
+
+
+SCAN_STATE_VERSION = 1
+
+
+def scan_state_path():
+    return home / 'scan.json'
+
+
+def save_scan_state(roots, skip, pending, found, seen, failed, current=None):
+    """Write a paused scan's progress next to index.db: the folders still to list and the files found so far."""
+    if current:
+        pending = pending + [current]
+        seen = seen - {os.path.normcase(current)}
+    data = dict(version=SCAN_STATE_VERSION, roots=roots, skip=sorted(skip), pending=pending, found=found,
+                seen=sorted(seen), failed=sorted(failed), errors=status.get('errors', 0))
+    path = scan_state_path()
+    try:
+        tmp = path.with_suffix('.tmp')
+        tmp.write_text(json.dumps(data), 'utf8')
+        tmp.replace(path)
+    except OSError:
+        pass                      # a paused scan that cannot be saved is simply scanned again next time
+
+
+def drop_scan_state():
+    try:
+        scan_state_path().unlink()
+    except OSError:
+        pass
+
+
+def load_scan_state():
+    """A saved paused scan for the current folders and left-out folders, or None. Anything odd discards it."""
+    path = scan_state_path()
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text('utf8'))
+        ok = (data.get('version') == SCAN_STATE_VERSION and data.get('roots') == state['roots']
+              and data.get('skip') == sorted(skipped()) and isinstance(data.get('pending'), list)
+              and isinstance(data.get('found'), dict)
+              and all(isinstance(p, str) for p in data['pending'])
+              and all(isinstance(r, list) and len(r) == 5 for r in data['found'].values()))
+        if ok:
+            return data
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    drop_scan_state()
+    return None
 
 
 def entry_record(path, name, info):
@@ -117,10 +174,11 @@ def entry_record(path, name, info):
     return [path, cat, ext, info.st_size, int(info.st_mtime)]
 
 
-def walk(top, found, seen, failed, skip, counting):
-    """Add every file under top to found, one directory listing at a time. False when cancelled."""
+def walk(top, found, seen, failed, skip, counting, pending=None):
+    """Add every file under top (or under the folders in pending) to found, one directory listing at a time.
+    False when cancelled."""
     import stat
-    pending = [top]
+    pending = [top] if pending is None else pending
     while pending:
         if not proceed():
             return False
@@ -134,7 +192,7 @@ def walk(top, found, seen, failed, skip, counting):
         try:
             with os.scandir(directory) as entries:
                 for entry in entries:
-                    if (pause.is_set() or stop.is_set()) and not proceed():
+                    if (pause.is_set() or stop.is_set()) and not proceed(directory):
                         return False
                     try:
                         # Windows fills the no-follow stat from FindFirstFile.
@@ -214,27 +272,33 @@ def forget_moves(done):
         pass                          # applied twice at worst, which changes nothing
 
 
-def scan(roots):
-    """Enumerate once per directory. Publish a complete snapshot only."""
-    global files, delta
+def scan(roots, resume=None):
+    """Enumerate once per directory. Publish a complete snapshot only. resume continues a saved paused scan."""
+    global files, delta, checkpoint
     import time
     started = time.perf_counter()
-    seen = set()
-    found = {}
-    failed = set()
     skip = skipped()
-    status.update(count=0, errors=0, message='', folders=0, seconds=0)
+    if resume:
+        found = {fid: list(r) for fid, r in resume['found'].items()}
+        seen, failed, pending = set(resume['seen']), set(resume['failed']), list(resume['pending'])
+        status.update(count=len(found), errors=resume.get('errors', 0), message='', folders=len(seen), seconds=0)
+    else:
+        seen, found, failed, pending = set(), {}, set(), []
+        status.update(count=0, errors=0, message='', folders=0, seconds=0)
     try:
-        for root in roots:
-            try:
-                if Path(root).resolve(strict=True) != Path(root):
-                    raise ValueError()
-            except (OSError, ValueError, RuntimeError):
-                status['errors'] += 1
-                failed.add(os.path.normcase(root))
-                continue
-            if not walk(root, found, seen, failed, skip, True):
-                return
+        if not resume:
+            for root in reversed(roots):                 # the stack lists the first folder first
+                try:
+                    if Path(root).resolve(strict=True) != Path(root):
+                        raise ValueError()
+                except (OSError, ValueError, RuntimeError):
+                    status['errors'] += 1
+                    failed.add(os.path.normcase(root))
+                    continue
+                pending.append(root)
+        checkpoint = lambda current: save_scan_state(roots, skip, pending, found, seen, failed, current)
+        if not walk(None, found, seen, failed, skip, True, pending):
+            return
         if stop.is_set():
             return
         with publish:
@@ -249,9 +313,13 @@ def scan(roots):
                            folders=status['folders'], errors=status['errors'], **counts)
             status.update(summary)
             persist(upserts, removed, summary, found_moves)
+        drop_scan_state()
     except Exception:
         status['message'] = 'Scan failed. Previous index retained.'
     finally:
+        checkpoint = None
+        if cancelled.is_set():
+            drop_scan_state()             # a pause saved just before Cancel must not come back
         if stop.is_set():
             status['message'] = 'Cancelled. Previous index retained.'
         pause.clear()
@@ -334,15 +402,29 @@ def start():
     if status['busy']: return
     stop.clear()
     pause.clear()
-    status.update(busy=True,count=0,errors=0,message='',paused=False)
-    threading.Thread(target=scan,args=(state['roots'][:],),daemon=True).start()
+    cancelled.clear()
+    status.update(busy=True,count=0,errors=0,message='',paused=False,restored=False)
+    resume = load_scan_state()
+    if resume:                    # Luma was closed while a scan was paused: it waits, paused, where it stopped
+        pause.set()
+        status.update(paused=True, restored=True, count=len(resume['found']), folders=len(resume['seen']))
+    threading.Thread(target=scan,args=(state['roots'][:],resume),daemon=True).start()
 
 def set_paused(on):
-    """Pause or resume a running scan. Progress so far is kept while paused."""
+    """Pause or resume a running scan. Progress so far is kept while paused, and saved so it survives closing."""
     if on and not status['busy']:
         return
     (pause.set if on else pause.clear)()
     status['paused'] = bool(on)
+    if not on:
+        status['restored'] = False
+        drop_scan_state()        # running again: its progress lives in memory until it finishes
+
+def cancel():
+    """Cancel the running scan and forget any saved paused scan."""
+    cancelled.set()
+    stop.set()
+    drop_scan_state()
 
 def preview(p,ext):
     if ext in ('txt','md','csv','json','log'):

@@ -16,6 +16,12 @@ Panel {
     background:Rectangle { radius:theater?0:20; color:theater?"black":"#181d27"; border.color:theater?"transparent":"#334054" }
     onAboutToHide: if (pdfLoader.item) pdfLoader.item.remember()
     onClosed:{
+        if (pipActive) {               // the video goes on in the small window
+            slideshow=false; showFacts=false; setTheater(false)
+            refreshShelves(); updateResults(true)
+            if (homeRows) shelfView.forceActiveFocus(); else grid.forceActiveFocus()
+            return
+        }
         saveVideoProgress(); upNext.stop(); pendingResume=0; video.resumedFrom=""
         subs=[]; subIndex=-1; cue=""; nextUp=({}); slideshow=false; showFacts=false
         setTheater(false);video.stop();video.source="";fileUrl="";file={}
@@ -23,6 +29,17 @@ Panel {
         if (homeRows) shelfView.forceActiveFocus(); else grid.forceActiveFocus()
     }
     readonly property bool playingVideo:opened && file.section==="Videos"
+    // Asking marks the file's card as "Won't play" for this session.
+    readonly property var problem:playingVideo && video.error!==MediaPlayer.NoError ? library.playbackProblem(file.fid||"", video.error, video.errorString) : ({})
+    readonly property string codecs:{
+        if (!problem.reason) return ""
+        let m=video.metaData, out=[]
+        for (let [key, name] of [[MediaMetaData.FileFormat,"container"],[MediaMetaData.VideoCodec,"video"],[MediaMetaData.AudioCodec,"audio"]]) {
+            let v=m.stringValue(key)
+            if (v) out.push(name+" "+v)
+        }
+        return out.join(", ")
+    }
     function step(d) { stepViewer(d) }
     Shortcut { sequence:"]"; enabled:viewer.playingVideo; onActivated:nudgeSpeed(1) }
     Shortcut { sequence:"["; enabled:viewer.playingVideo; onActivated:nudgeSpeed(-1) }
@@ -50,6 +67,7 @@ Panel {
     Shortcut { sequence:"Left"; enabled:viewer.playingVideo && video.seekable; onActivated:video.position=Math.max(0,video.position-10000) }
     Shortcut { sequences:["Space","K"]; enabled:viewer.playingVideo && !(win.activeFocusItem instanceof AbstractButton); onActivated:togglePlay(video) }
     Shortcut { sequence:"F"; enabled:viewer.playingVideo; onActivated:setTheater(!theater) }
+    Shortcut { sequence:"P"; enabled:viewer.playingVideo && !marks.typing; onActivated:enterPip() }
     Shortcut { sequence:"M"; enabled:viewer.opened; onActivated:silent=!silent }
     readonly property bool readingPdf:opened && file.ext==="pdf" && !!pdfLoader.item
     Shortcut { sequences:[StandardKey.Find]; enabled:viewer.readingPdf; onActivated:pdfLoader.item.find() }
@@ -248,8 +266,32 @@ Panel {
             }
             Caption {
                 anchors.centerIn:parent
-                visible:(photo.visible && photo.status===Image.Error) || (screen.visible && video.error!==MediaPlayer.NoError) || (file.ext==="pdf" && !!pdfLoader.item && pdfLoader.item.document.status===PdfDocument.Error)
+                visible:(photo.visible && photo.status===Image.Error) || (file.ext==="pdf" && !!pdfLoader.item && pdfLoader.item.document.status===PdfDocument.Error)
                 text:"Unsupported or unreadable file. Copy its path to open locally."
+            }
+            ColumnLayout {   // a video that will not play: why, what it is, and where it is
+                objectName:"playProblem"
+                anchors.centerIn:parent; width:Math.min(parent.width-60, 560); spacing:10
+                visible:!!viewer.problem.reason
+                Glyph { Layout.alignment:Qt.AlignHCenter; text:"\uE7BA"; font.pixelSize:34; color:"#ffb86b" }
+                Label { Layout.alignment:Qt.AlignHCenter; text:viewer.problem.title||""; font.pixelSize:20; font.weight:600; color:"white" }
+                Caption {
+                    objectName:"playReason"; Layout.fillWidth:true; wrapMode:Text.Wrap; horizontalAlignment:Text.AlignHCenter
+                    text:viewer.problem.reason||""; color:"#e6ebf2"
+                }
+                Caption {
+                    Layout.fillWidth:true; wrapMode:Text.Wrap; horizontalAlignment:Text.AlignHCenter
+                    text:[viewer.problem.kind? "File type "+viewer.problem.kind : "", viewer.codecs].filter(x=>x).join("   ·   ")
+                }
+                Caption {
+                    visible:!!viewer.problem.detail; Layout.fillWidth:true; wrapMode:Text.Wrap; horizontalAlignment:Text.AlignHCenter
+                    text:"Player said: "+(viewer.problem.detail||""); font.pixelSize:12
+                }
+                RowLayout {
+                    Layout.alignment:Qt.AlignHCenter
+                    ActionButton { text:"Show in folder"; onClicked:{let e=library.reveal(file.fid||""); if(e)notice(e)} }
+                    ActionButton { text:"Copy path"; onClicked:{library.copy(file.path);notice("Path copied")} }
+                }
             }
             Loader {
                 id:docLoader; anchors.fill:parent
@@ -308,6 +350,11 @@ Panel {
             visible:screen.visible; Layout.fillWidth:true
             Layout.margins:theater?12:0
             Transport { Layout.fillWidth:true; player:video }
+            ToolButton {
+                objectName:"pipButton"; text:"\uE8A7"; font.family:"Segoe MDL2 Assets"
+                Accessible.name:"Picture in picture"; ToolTip.visible:hovered; ToolTip.text:"Picture in picture  (P)"
+                enabled:video.error===MediaPlayer.NoError; onClicked:enterPip()
+            }
             ToolButton {
                 objectName:"marksButton"; text:"\uE70B"; font.family:"Segoe MDL2 Assets"
                 Accessible.name:"Bookmarks and notes"; ToolTip.visible:hovered; ToolTip.text:"Bookmarks and notes  (B, Shift+N)"

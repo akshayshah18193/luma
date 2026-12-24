@@ -2,6 +2,7 @@
 
 Views is a mixin for Library. It reads self.pools, self.by_id, self.activity and friends, and never writes
 user data."""
+import os
 import time
 from operator import itemgetter
 
@@ -126,7 +127,7 @@ class Views:
         """Copies with per-viewer state. Every row has the same keys for QML models, including where and
         snippet, which are filled for documents that matched a search by their contents."""
         progress = self.activity.progress() if progress is None else progress
-        favs, inside = self.favs, getattr(self, "inside", {})
+        favs, inside, bad = self.favs, getattr(self, "inside", {}), getattr(self, "unplayable", ())
         out = []
         for i in rows:
             hit = inside.get(i["fid"])
@@ -134,7 +135,7 @@ class Views:
                 hit[2] = textindex.page_snippet(self.texts, hit[1], self.inside_text)
             out.append(dict(i, fav=i["fid"] in favs, progress=progress.get(i["fid"], 0.0),
                             where=hit[0] if hit else "", snippet=hit[2] if hit else "",
-                            at=hit[3] if hit and len(hit) > 3 else 0))
+                            at=hit[3] if hit and len(hit) > 3 else 0, bad=i["fid"] in bad))
         return out
 
     @Slot(str, str, str, str, str, int, int, result='QVariantMap')
@@ -258,9 +259,11 @@ class Views:
                 for name in {i["artist"], i["albumartist"]} - {""}:
                     p = artists.get(name.casefold())
                     if p is None:
-                        p = artists[name.casefold()] = dict(name=name, count=0, albums=set(), art="", fid=i["fid"])
+                        p = artists[name.casefold()] = dict(name=name, count=0, albums=set(), art="", fid=i["fid"],
+                                                            folders=set())
                     p["count"] += 1
                     p["albums"].add(i["akey"])
+                    p["folders"].add(i["folder"])
                     if not p["art"] and i["art"]:
                         p["art"] = i["art"]
             for a in albums.values():
@@ -269,12 +272,34 @@ class Views:
                 names = a.pop("artists")
                 if not a["artist"]:          # no album artist tag: one track artist, or several
                     a["artist"] = next(iter(names)) if len(names) == 1 else "Various artists"
+            pics = getattr(self, "artist_pics", {})
             for p in artists.values():
                 p["albums"] = len(p["albums"])
+                photo = self.artist_photo(p["name"], p.pop("folders"), pics)
+                if photo:
+                    p["art"] = self.source(photo).toString()
             nat = self.natural
             self.album_cache = (sorted(albums.values(), key=lambda a: nat(a["album"])),
                                 sorted(artists.values(), key=lambda p: nat(p["name"])))
         return self.album_cache
+
+    def artist_photo(self, name, folders, pics):
+        """An artist's own picture, or None: artist.jpg (or .png) in the folder above the artist's album folders or in
+        their only folder, or folder.jpg in a folder above the albums that is named after the artist. The first album
+        cover is the fallback, and initials the last resort."""
+        parents = {os.path.dirname(f) for f in folders}
+        if len(folders) == 1:
+            only = next(iter(folders))
+            if only in pics:
+                return pics[only]
+        if len(parents) != 1:
+            return None
+        parent = next(iter(parents))
+        if parent in pics:
+            return pics[parent]
+        if parent in self.art and os.path.basename(parent).casefold() == name.casefold():
+            return self.art[parent]
+        return None
 
     @Slot(str, result='QVariantList')
     def albums(self, term):

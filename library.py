@@ -63,6 +63,7 @@ class Library(QObject, Views, PlayQueue, Playlists):
         self.thumbs.ready.connect(self.thumbReady)
         self.activity = Activity(app.home / "activity.db")
         self.favs = set(self.activity.favorites())
+        self.unplayable = set()          # files that failed to play this session; their cards say so
         self.meta = metadata.Meta(app.home / "meta.db")
         self.known = self.meta.load()
         self.covers_dir = app.home / "covers"
@@ -271,6 +272,34 @@ class Library(QObject, Views, PlayQueue, Playlists):
                         [section] if any(i["fid"] == section for i in course["lessons"]) else [])
         self.activity.set_finished(fids, done)
 
+    # ------------------------------------------------------------ files that will not play
+
+    @Slot(str, int, str, result='QVariantMap')
+    def playbackProblem(self, fid, code, message):
+        """A plain explanation of a media error (QMediaPlayer.Error code and its message). The file's card is
+        marked for the rest of the session."""
+        item = self.by_id.get(fid)
+        if not item or not code:
+            return {}
+        self.unplayable.add(fid)
+        kind = item["ext"].upper() or "media"
+        try:
+            present = app.checked_path(fid).is_file()
+        except (KeyError, OSError, ValueError, RuntimeError):
+            present = False
+        if not present:
+            reason = "The file is missing or has moved. Press F5 to rescan."
+        elif code == 4:
+            reason = "Windows did not allow Luma to read this file."
+        elif code == 2:
+            reason = f"This {kind} file uses a format or codec that Luma cannot play."
+        elif code == 1:
+            reason = ("Luma could not read this file. It may be damaged, incomplete, still downloading or in use "
+                      "by another program.")
+        else:
+            reason = "This file could not be played."
+        return dict(title="This file will not play", reason=reason, detail=" ".join(message.split())[:240], kind=kind)
+
     # ------------------------------------------------------------ folder label rules
 
     @Slot(str, str, result='QVariantMap')
@@ -435,6 +464,7 @@ class Library(QObject, Views, PlayQueue, Playlists):
                 self.items = []
                 self.by_id = {}
                 self.art = {}
+                self.artist_pics = {}
                 self.pools = {s: [] for s in SECTIONS}
                 self.per_root = dict.fromkeys(prefixes, 0)
                 self.find = {}
@@ -486,9 +516,12 @@ class Library(QObject, Views, PlayQueue, Playlists):
             return None
         if item["title"].lower() in {"cover.jpg","cover.png","folder.jpg","front.jpg","cover.jpeg","folder.png"}:
             self.art[item["folder"]] = fid
+        elif item["title"].lower() in {"artist.jpg", "artist.jpeg", "artist.png"}:
+            self.artist_pics[item["folder"]] = fid
         if item["section"] in ("Pictures", "Music") or (item["section"] == "Videos" and item["ext"] in metadata.VIDEO_EXT):
             known = self.known.get(fid)
-            fresh = known and known["size"] == item["size"] and known["modified"] == item["modified"]
+            fresh = known and known["size"] == item["size"] and known["modified"] == item["modified"] and not (
+                item["ext"] in metadata.NEWER_PHOTO and (known.get("version") or 0) < 3)   # dates readable since 0.11
             self.apply_meta(item, known if fresh else None)
             if not fresh:
                 jobs.append((fid, item["ext"], item["size"], item["modified"], item["folder"], item["name"]))
@@ -509,6 +542,8 @@ class Library(QObject, Views, PlayQueue, Playlists):
             self.find.pop(fid, None)
             if item and self.art.get(item["folder"]) == fid:
                 del self.art[item["folder"]]
+            if item and self.artist_pics.get(item["folder"]) == fid:
+                del self.artist_pics[item["folder"]]
         jobs = []
         fresh = [item for item in (self.admit(fid, after[fid], jobs) for fid in upserts) if item]
         keep = lambda pool: [i for i in pool if i["fid"] not in gone]
@@ -904,7 +939,7 @@ class Library(QObject, Views, PlayQueue, Playlists):
         self.course_epoch = getattr(self, "course_epoch", 0) + 1       # labels and folders decide courses
         try:
             if action == "stop":
-                app.stop.set()
+                app.cancel()
                 return ""
             if action in ("pause", "resume"):
                 app.set_paused(action == "pause")

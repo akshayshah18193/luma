@@ -37,6 +37,25 @@ Rectangle {
             onClicked:cycleRepeat()
         }
         IconBtn { visible:!compact; symbol:"\uE90B"; hint:"Up next  (Q)"; onClicked:queuePanel.open() }
+        IconBtn {
+            id:sleepButton; objectName:"sleepButton"
+            symbol:"\uE708"; hint:"Sleep timer"
+            contentItem:Glyph { text:parent.symbol; color:sleepUntil||sleepAtEnd?mint:muted; horizontalAlignment:Text.AlignHCenter; verticalAlignment:Text.AlignVCenter }
+            onClicked:sleepMenu.popup(sleepButton, 0, -sleepMenu.implicitHeight)
+            Menu {
+                id:sleepMenu
+                MenuItem { text:"15 minutes"; onTriggered:setSleep(15) }
+                MenuItem { text:"30 minutes"; onTriggered:setSleep(30) }
+                MenuItem { text:"60 minutes"; onTriggered:setSleep(60) }
+                MenuItem { text:"End of this track"; onTriggered:setSleep(-1) }
+                MenuSeparator {}
+                MenuItem { text:"Off"; enabled:!!sleepUntil || sleepAtEnd; onTriggered:setSleep(0) }
+            }
+        }
+        Caption {
+            objectName:"sleepLeft"; visible:!!sleepUntil || sleepAtEnd; color:mint
+            text:sleepAtEnd?"End of track":timeText(sleepLeft)
+        }
         ActionButton { text:"EQ"; implicitWidth:64; enabled:hasEQ; onClicked:eq.open(); ToolTip.visible:hovered; ToolTip.text:hasEQ?"Equalizer":"Requires a 48 kHz stereo output" }
         IconBtn { symbol:"\uE711"; hint:"Stop"; onClicked:closeAudio() }
     }

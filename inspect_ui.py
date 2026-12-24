@@ -198,6 +198,18 @@ w.setProperty("queueRestored",False)
 w.restoreQueue()
 wait_until(lambda: audio.property("position")>=1400)
 assert w.property("song").toVariant()["fid"] and not audio.property("playing")
+# Sleep timer: a short timer fades, pauses and switches itself off; End of track and Off are kept as state.
+assert w.findChild(QObject,"sleepButton").property("visible")
+w.setSleep(-1)
+assert w.property("sleepAtEnd") and not w.property("sleepUntil")
+w.setSleep(0.002)                                  # about 120 ms
+assert w.property("sleepUntil")>0 and not w.property("sleepAtEnd") and w.property("sleepFade")<1
+wait_until(lambda: not w.property("sleepUntil"), 5)
+assert w.property("sleepFade")==1 and not audio.property("playing") and w.property("sleepLeft")==0
+w.setSleep(30)
+assert 29*60000<w.property("sleepLeft")<=30*60000 and w.property("sleepFade")==1
+w.setSleep(0)
+assert not w.property("sleepUntil") and not w.property("sleepAtEnd")
 w.closeAudio()
 eq=w.findChild(QObject,"eq")
 eq.open()
@@ -214,6 +226,15 @@ if shutil.which("ffmpeg"):
     video.setProperty("position",3000)
     grab("video")
     assert video.property("position")>=2800
+    # Picture-in-picture keeps the same player going in a small window, and Back returns to the viewer.
+    w.enterPip()
+    QTest.qWait(400)
+    pip=w.findChild(QObject,"pipWindow")
+    assert w.property("pipActive") and pip.property("visible") and not viewer.property("visible")
+    assert video.property("source").toString() and video.property("position")>=2800, "the video goes on"
+    w.returnFromPip()
+    QTest.qWait(300)
+    assert viewer.property("visible") and not pip.property("visible") and video.property("source").toString()
     viewer.close()
     QTest.qWait(300)
     # Reaching the end marks it watched and offers the next video in the row.
@@ -454,6 +475,11 @@ grab("course_page")
 w.continueCourse()
 QTest.qWait(400)
 assert viewer.property("visible") and w.property("file")["name"]=="Lesson 1.mp4"
+# The fake lesson cannot play: the viewer says why and offers the file's place.
+problem=w.findChild(QObject,"playProblem")
+wait_until(lambda: problem.property("visible"), 15)
+assert "Luma" in w.findChild(QObject,"playReason").property("text"), w.findChild(QObject,"playReason").property("text")
+grab("unplayable")
 assert lib.nextInFolder(w.property("file")["fid"])["name"]=="Lesson 2.mp4"
 # Bookmarks and notes: B and Shift+N, typing N in a note does not skip the lesson, the panel lists both.
 lesson=w.property("file")["fid"]
@@ -479,6 +505,26 @@ hit=lib.query("Videos","nested scopes","","","",0,60)["rows"]
 assert [r["fid"] for r in hit]==[lesson] and hit[0]["where"]=="Note 0:00", hit
 for m in lib.marks(lesson):
     lib.deleteMark(m["kind"],m["id"])
+# Picture-in-picture: P hands the player to a small window; Back returns it; opening another file ends it.
+# The fake lesson cannot play, so the window is checked through the functions the P key and buttons call.
+pip=w.findChild(QObject,"pipWindow")
+video=w.findChild(QObject,"video")
+w.setProperty("pipActive",True)
+QMetaObject.invokeMethod(pip,"show")
+QTest.qWait(200)
+viewer.close()
+QTest.qWait(300)
+assert w.property("file")["name"]=="Lesson 1.mp4", "closing the viewer for picture-in-picture keeps the video"
+w.returnFromPip()
+QTest.qWait(300)
+assert viewer.property("visible") and not pip.property("visible") and not w.property("pipActive")
+w.setProperty("pipActive",True)
+w.closePip()
+QTest.qWait(200)
+left=w.property("file")
+left=left.toVariant() if hasattr(left,"toVariant") else left
+assert not w.property("pipActive") and not (left or {}).get("fid"), "closing picture-in-picture ends the video"
+assert video.property("source").toString()==""
 viewer.close()
 QTest.qWait(300)
 lib.markWatched(cards[0]["id"],"Module 1",True)

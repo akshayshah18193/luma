@@ -13,13 +13,15 @@ import threading
 import time
 from contextlib import closing
 
-SCHEMA = 2                # 1: photo dates and song tags. 2: video durations.
-PHOTO_EXT = {"jpg", "jpeg", "jfif", "tif", "tiff", "dng"}
+SCHEMA = 3                # 1: photo dates and song tags. 2: video durations. 3: PNG, WebP and HEIF dates.
+PHOTO_EXT = {"jpg", "jpeg", "jfif", "tif", "tiff", "dng", "png", "webp", "heic", "heif", "avif"}
+NEWER_PHOTO = {"png", "webp", "heic", "heif", "avif"}     # read again once when their row predates schema 3
+MAX_EXIF = 256 << 10
 TAG_EXT = {"mp3", "flac", "m4a", "aac", "mp4", "ogg", "opus"}
 MAX_TAG = 16 << 20        # ignore larger tag blocks
 MAX_ART = 12 << 20        # ignore larger embedded pictures
 FIELDS = ("taken", "width", "height", "camera", "title", "artist", "album", "albumartist", "track", "disc", "year", "art",
-          "duration")
+          "duration", "version")
 VIDEO_EXT = {"mp4", "m4v", "mov", "mkv", "webm"}    # durations read from headers
 
 
@@ -34,6 +36,26 @@ def parse_exif_time(text):
         t = time.strptime(text.strip("\x00 ")[:19], "%Y:%m:%d %H:%M:%S")
         return valid_time(time.mktime(t))
     except (ValueError, OverflowError):
+        return 0.0
+
+
+def parse_any_time(text):
+    """A date written as EXIF ("2023:05:12 10:15:00"), ISO 8601 or RFC 1123 (PNG "Creation Time"). Local time."""
+    text = text.strip("\x00 \t\r\n")[:64]
+    found = parse_exif_time(text)
+    if found:
+        return found
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?", text)
+    if m:
+        y, mo, d, h, mi, s = (int(x) if x else 0 for x in m.groups())
+        try:
+            return valid_time(time.mktime((y, mo, d, h, mi, s, 0, 0, -1)))
+        except (ValueError, OverflowError):
+            return 0.0
+    try:
+        from email.utils import parsedate_to_datetime
+        return valid_time(parsedate_to_datetime(text).timestamp())
+    except (TypeError, ValueError, IndexError, OverflowError):
         return 0.0
 
 
@@ -132,8 +154,233 @@ def _tiff(buf, base=0):
     return out
 
 
-def read_photo(f):
-    head = f.read(4)
+def _exif_details(block):
+    """EXIF details without its width and height, which a container states more reliably."""
+    if block[:6] == b"Exif\x00\x00":
+        block = block[6:]
+    return {k: v for k, v in _tiff(block).items() if k not in ("width", "height")}
+
+
+def read_png(f, size):
+    """PNG: size from IHDR, the eXIf chunk, or a tEXt/iTXt "Creation Time"."""
+    out, created = {}, ""
+    at = 8
+    for _ in range(4096):                        # IDAT chunks are skipped without reading them
+        f.seek(at)
+        head = f.read(8)
+        if len(head) < 8:
+            break
+        length, kind = struct.unpack(">I4s", head)
+        if length > size - at - 12:
+            break
+        if kind == b"IHDR" and length >= 8:
+            out["width"], out["height"] = struct.unpack(">II", f.read(8))
+        elif kind == b"eXIf" and length <= MAX_EXIF:
+            out.update(_exif_details(f.read(length)))
+        elif kind in (b"tEXt", b"iTXt") and length <= 4096 and not created:
+            data = f.read(length)
+            key, _, rest = data.partition(b"\x00")
+            if key == b"Creation Time":
+                if kind == b"iTXt":                  # compression flag, method, language, translated keyword
+                    if rest[:1] != b"\x00":
+                        rest = b""
+                    else:
+                        rest = rest[2:].split(b"\x00", 2)[-1]
+                created = rest.decode("utf-8" if kind == b"iTXt" else "latin-1", "replace")
+        elif kind == b"IEND":
+            break
+        at += 12 + length
+    if "taken" not in out and created:
+        taken = parse_any_time(created)
+        if taken:
+            out["taken"] = taken
+    return out
+
+
+def read_webp(f, size):
+    """WebP: canvas size from VP8X, dates from the EXIF chunk."""
+    out = {}
+    head = f.read(12)
+    if head[:4] != b"RIFF" or head[8:12] != b"WEBP":
+        return out
+    at = 12
+    for _ in range(64):
+        f.seek(at)
+        chunk = f.read(8)
+        if len(chunk) < 8:
+            break
+        kind, length = chunk[:4], struct.unpack("<I", chunk[4:])[0]
+        if length > size - at - 8:
+            break
+        if kind == b"VP8X" and length >= 10:
+            data = f.read(10)
+            out["width"] = int.from_bytes(data[4:7], "little") + 1
+            out["height"] = int.from_bytes(data[7:10], "little") + 1
+        elif kind == b"EXIF" and length <= MAX_EXIF:
+            out.update(_exif_details(f.read(length)))
+        at += 8 + length + (length & 1)
+    return out
+
+
+def _boxes(data, start=0, end=None):
+    """(type, payload start, payload end) for ISO BMFF boxes inside data[start:end]."""
+    end = len(data) if end is None else end
+    at, count = start, 0
+    while at + 8 <= end and count < 256:
+        size, kind = struct.unpack_from(">I4s", data, at)
+        header = 8
+        if size == 1:
+            if at + 16 > end:
+                return
+            size, header = struct.unpack_from(">Q", data, at + 8)[0], 16
+        elif size == 0:
+            size = end - at
+        if size < header or at + size > end:
+            return
+        yield kind, at + header, at + size
+        at += size
+        count += 1
+
+
+def read_heif(f, size):
+    """HEIC, HEIF and AVIF: the Exif item found through the meta box's iinf and iloc. Boxes only."""
+    out = {}
+    meta = None
+    at = 0
+    for _ in range(32):                          # top-level boxes; mdat is skipped, never read
+        f.seek(at)
+        head = f.read(16)
+        if len(head) < 8:
+            break
+        box, kind = struct.unpack(">I4s", head[:8])
+        header = 8
+        if box == 1 and len(head) == 16:
+            box, header = struct.unpack(">Q", head[8:16])[0], 16
+        elif box == 0:
+            box = size - at
+        if box < header or at + box > size:
+            break
+        if kind == b"meta":
+            if box > 1 << 20:
+                return out
+            f.seek(at + header)
+            meta = f.read(box - header)
+            break
+        at += box
+    if not meta or len(meta) < 4:
+        return out
+    exif_ids, locations, sizes = set(), {}, []
+    for kind, a, b in _boxes(meta, 4):           # meta is a full box: 4 bytes of version and flags
+        if kind == b"iinf" and b - a >= 6:
+            version = meta[a]
+            first = a + (6 if version == 0 else 8)
+            for ikind, ia, ib in _boxes(meta, first, b):
+                if ikind != b"infe" or ib - ia < 12:
+                    continue
+                v = meta[ia]
+                if v < 2:
+                    continue
+                if v == 2:
+                    item, kind_at = struct.unpack_from(">H", meta, ia + 4)[0], ia + 8
+                else:
+                    item, kind_at = struct.unpack_from(">I", meta, ia + 4)[0], ia + 10
+                if kind_at + 4 <= ib and meta[kind_at:kind_at + 4] == b"Exif":
+                    exif_ids.add(item)
+        elif kind == b"iloc" and b - a >= 8:
+            locations = _iloc(meta, a, b)
+        elif kind == b"iprp":
+            for pkind, pa, pb in _boxes(meta, a, b):
+                if pkind == b"ipco":
+                    for ckind, ca, cb in _boxes(meta, pa, pb):
+                        if ckind == b"ispe" and cb - ca >= 12:
+                            sizes.append(struct.unpack_from(">II", meta, ca + 4))
+    if sizes:
+        out["width"], out["height"] = max(sizes, key=lambda s: s[0] * s[1])
+    for item in sorted(exif_ids):
+        place = locations.get(item)
+        if not place:
+            continue
+        offset, length = place
+        if length < 8 or length > MAX_EXIF or offset + length > size:
+            continue
+        f.seek(offset)
+        data = f.read(length)
+        skip = struct.unpack(">I", data[:4])[0] + 4      # the Exif item starts with an offset to its TIFF header
+        if skip < len(data):
+            out.update(_exif_details(data[skip:]))
+            break
+    return out
+
+
+def _iloc(data, a, b):
+    """{item id: (file offset, length)} for items stored in the file itself, from an iloc box."""
+    version = data[a]
+    at = a + 4
+    sizes1, sizes2 = data[at], data[at + 1]
+    offset_size, length_size, base_size = sizes1 >> 4, sizes1 & 15, sizes2 >> 4
+    index_size = sizes2 & 15 if version in (1, 2) else 0
+    at += 2
+
+    def number(n):
+        nonlocal at
+        if n not in (0, 4, 8) or at + n > b:
+            raise ValueError("iloc")
+        value = int.from_bytes(data[at:at + n], "big") if n else 0
+        at += n
+        return value
+    out = {}
+    try:
+        if version < 2:
+            if at + 2 > b:
+                return out
+            count = struct.unpack_from(">H", data, at)[0]
+            at += 2
+        else:
+            count = number(4)
+        for _ in range(min(count, 4096)):
+            if version < 2:
+                if at + 2 > b:
+                    break
+                item = struct.unpack_from(">H", data, at)[0]
+                at += 2
+            else:
+                item = number(4)
+            method = 0
+            if version in (1, 2):
+                if at + 2 > b:
+                    break
+                method = struct.unpack_from(">H", data, at)[0] & 15
+                at += 2
+            at += 2                                          # data reference index
+            base = number(base_size)
+            if at + 2 > b:
+                break
+            extents = struct.unpack_from(">H", data, at)[0]
+            at += 2
+            first = None
+            for _ in range(min(extents, 64)):
+                if index_size:
+                    number(index_size)
+                offset = number(offset_size)
+                length = number(length_size)
+                if first is None:
+                    first = (base + offset, length)
+            if method == 0 and first and extents == 1:
+                out[item] = first
+    except (ValueError, struct.error):
+        pass
+    return out
+
+
+def read_photo(f, size=1 << 62):
+    head = f.read(12)
+    if head[:8] == b"\x89PNG\r\n\x1a\n":
+        return read_png(f, size)
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        f.seek(0)
+        return read_webp(f, size)
+    if head[4:8] == b"ftyp":
+        return read_heif(f, size)
     if head[:4] in (b"II*\x00", b"MM\x00*"):
         f.seek(0)
         return _tiff(f.read(256 << 10))
@@ -588,7 +835,7 @@ def read(path, ext, size, want_art=lambda tags: True):
     try:
         with open(path, "rb") as f:
             if ext in PHOTO_EXT:
-                out = read_photo(f)
+                out = read_photo(f, size)
             elif ext == "mp3" or ext == "aac":
                 out, art = read_id3(f, size, want_art)
             elif ext == "flac":
@@ -640,12 +887,14 @@ class Meta:
         if version > SCHEMA:
             db.close()
             raise RuntimeError("newer meta.db")
-        if 0 < version < 2:                      # durations: a new column, older rows keep their tags
+        if 0 < version < SCHEMA:                 # new columns; older rows keep their tags
             columns = {row[1] for row in db.execute("pragma table_info(meta)")}
             if "duration" not in columns:
                 db.execute("alter table meta add column duration integer")
+            if "version" not in columns:
+                db.execute("alter table meta add column version integer")
         db.execute("create table if not exists meta(fid text primary key, size integer, modified real, "
-                   + ", ".join(f"{k} {'real' if k == 'taken' else 'integer' if k in ('width', 'height', 'track', 'disc', 'year', 'duration') else 'text'}" for k in FIELDS)
+                   + ", ".join(f"{k} {'real' if k == 'taken' else 'integer' if k in ('width', 'height', 'track', 'disc', 'year', 'duration', 'version') else 'text'}" for k in FIELDS)
                    + ") without rowid")
         db.execute(f"pragma user_version={SCHEMA}")
         db.commit()
@@ -663,7 +912,7 @@ class Meta:
         names = ("fid", "size", "modified") + FIELDS
         with self.db:
             self.db.executemany(f"insert or replace into meta({', '.join(names)}) values ({', '.join('?' * len(names))})",
-                                [tuple(d.get(k) for k in names) for d in batch])
+                                [tuple(SCHEMA if k == "version" else d.get(k) for k in names) for d in batch])
 
     def rekey(self, moved):
         """Details follow files that moved, {old fid: new fid}, so their tags are not read again."""
@@ -731,7 +980,7 @@ class Reader:
                 return album_key(tags.get("album") or os.path.basename(folder), tags.get("albumartist", ""), folder)
 
             found, art = read(path, ext, size, lambda tags: key_for(tags) not in has_art) if path else ({}, None)
-            record = dict(fid=fid, size=size, modified=modified, **found)
+            record = dict(fid=fid, size=size, modified=modified, version=SCHEMA, **found)
             if ext in PHOTO_EXT or ext in ("png", "webp", "heic", "heif", "gif", "bmp"):
                 record["taken"] = found.get("taken") or name_time(title) or 0.0
             if ext in TAG_EXT or ext in ("wav", "wma", "aiff"):

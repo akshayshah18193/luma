@@ -47,7 +47,34 @@ ApplicationWindow {
     property real volume: 0.8
     property bool silent: false
     readonly property real effectiveVolume: silent ? 0 : volume * volume
-    onEffectiveVolumeChanged: library.setVolume(effectiveVolume)
+    readonly property real musicVolume: effectiveVolume * sleepFade      // the sleep timer fades music only
+    onMusicVolumeChanged: library.setVolume(musicVolume)
+    // Sleep timer for music: after some minutes, or at the end of the current track, music fades and pauses.
+    property real sleepUntil: 0          // Date.now() ms, 0 when off
+    property bool sleepAtEnd: false
+    property real sleepFade: 1
+    property int sleepLeft: 0
+    function setSleep(minutes) {
+        sleepAtEnd = minutes < 0
+        sleepUntil = minutes > 0 ? Date.now() + minutes * 60000 : 0
+        sleepFade = 1
+        sleepTick()
+        notice(minutes > 0 ? "Music pauses in " + durationText(minutes * 60000) + "."
+               : minutes < 0 ? "Music pauses at the end of this track." : "Sleep timer off.")
+    }
+    function sleepTick() {
+        if (!sleepUntil) { sleepLeft = 0; return }
+        let left = sleepUntil - Date.now()
+        sleepLeft = Math.max(0, left)
+        sleepFade = left < 5000 ? Math.max(0, left / 5000) : 1
+        if (left <= 0) sleepDone()
+    }
+    function sleepDone() {
+        audio.pause()
+        sleepUntil = 0; sleepAtEnd = false; sleepLeft = 0; sleepFade = 1
+        notice("Sleep timer: music paused.")
+    }
+    Timer { id: sleepTimer; interval: sleepLeft > 0 && sleepLeft < 6000 ? 200 : 1000; repeat: true; running: sleepUntil > 0; onTriggered: sleepTick() }
     property bool theater: false
     property int restoreVisibility: Window.Windowed
     readonly property bool typing: search.activeFocus || sources.typing || newList.typing || listPanel.typing || coursePanel.typing || viewer.marks.typing
@@ -70,7 +97,7 @@ ApplicationWindow {
     function applyAudio() {
         gains = (gains || []).length === 5 ? gains.map(g => Math.max(-9, Math.min(9, Math.round(Number(g) || 0)))) : [0,0,0,0,0]
         library.tune(gains)
-        library.setVolume(effectiveVolume)
+        library.setVolume(musicVolume)
     }
     function sizeText(bytes) {
         if (bytes === undefined || bytes === null) return ""
@@ -82,6 +109,33 @@ ApplicationWindow {
         if (player) player.playing ? player.pause() : player.play()
     }
     function nudgeVolume(step) { volume = Math.max(0, Math.min(1, volume + step)); silent = false }
+    // Picture-in-picture: the player's output moves to a small window and the viewer closes without stopping it.
+    property bool pipActive: false
+    function enterPip() {
+        if (!viewer.playingVideo || video.error !== MediaPlayer.NoError) return
+        pipActive = true
+        pip.label = file.title || file.name || ""
+        video.videoOutput = pip.output
+        pip.place(); pip.show()
+        viewer.close()
+    }
+    function returnFromPip() {
+        if (!pipActive) return
+        pipActive = false
+        pip.hide()
+        video.videoOutput = viewer.screen
+        viewer.open()
+    }
+    function closePip() {
+        if (!pipActive) return
+        pipActive = false
+        pip.hide()
+        video.videoOutput = viewer.screen
+        saveVideoProgress(); upNext.stop(); video.stop(); video.source = ""
+        subs = []; subIndex = -1; cue = ""; nextUp = ({}); fileUrl = ""; file = ({})
+        refreshShelves()
+    }
+    PipWindow { id: pip; player: video; onBack: returnFromPip(); onDismissed: closePip() }
     function setTheater(on) {
         if (on === theater) return
         if (on) {
@@ -294,6 +348,7 @@ ApplicationWindow {
             playAt(library.enqueueList(rows.map(r => r.fid), i, false))
             return
         }
+        closePip()                     // opening something else ends picture-in-picture
         saveVideoProgress()
         upNext.stop()
         video.stop(); video.source=""
@@ -361,7 +416,7 @@ ApplicationWindow {
         audio.source = library.source(song.fid)     // ready but paused: Play continues where it stopped
     }
     function saveQueuePlace() { if (song.fid) library.saveQueuePlace(songIndex, audio.position) }
-    onClosing: saveQueuePlace()
+    onClosing: { saveQueuePlace(); if (pipActive) { saveVideoProgress(); pip.hide() } }
     Timer { interval:10000; repeat:true; running:audio.playing; onTriggered:saveQueuePlace() }
     function playAt(i) {
         let next=library.song(i)
@@ -530,7 +585,7 @@ ApplicationWindow {
         }
         RowLayout {
             visible:scan.busy || !!scan.message || !!scan.errors
-            Caption { objectName:"scanLine"; Layout.fillWidth:true; text:scan.busy?(scan.paused?"Paused":"Scanning")+"   ·   "+scan.count+" files   /   "+(scan.folders||0)+" folders":(scan.message||"")+(scan.errors?"  "+scan.errors+" inaccessible entries or offline folders":"") }
+            Caption { objectName:"scanLine"; Layout.fillWidth:true; text:scan.busy?(scan.paused?(scan.restored?"Paused since last time":"Paused"):"Scanning")+"   ·   "+scan.count+" files   /   "+(scan.folders||0)+" folders":(scan.message||"")+(scan.errors?"  "+scan.errors+" inaccessible entries or offline folders":"") }
             ActionButton { objectName:"pauseScan"; visible:scan.busy; text:scan.paused?"Resume":"Pause"; onClicked:change(scan.paused?"resume":"pause") }
             ActionButton { visible:scan.busy; text:"Cancel"; onClicked:change("stop") }
         }
@@ -644,10 +699,10 @@ ApplicationWindow {
                     Layout.preferredWidth:musicHead.height-32; Layout.preferredHeight:Layout.preferredWidth
                     Loader {
                         anchors.fill:parent
-                        active:detailInfo.kind==="album"
-                        sourceComponent:Component { Sleeve { track:({fid:detailInfo.fid||"", folder:detailInfo.folder||"", art:detailInfo.art||""}) } }
+                        active:detailInfo.kind==="album" || !!detailInfo.art
+                        sourceComponent:Component { Sleeve { track:({fid:detailInfo.fid||"", folder:detailInfo.kind==="album"?(detailInfo.folder||""):"", art:detailInfo.art||""}) } }
                     }
-                    Initials { anchors.fill:parent; visible:detailInfo.kind==="artist"; name:detailInfo.name||"" }
+                    Initials { anchors.fill:parent; visible:detailInfo.kind==="artist" && !detailInfo.art; name:detailInfo.name||"" }
                 }
                 ColumnLayout {
                     Layout.fillWidth:true; spacing:4
@@ -880,6 +935,13 @@ ApplicationWindow {
                             Glyph { anchors.centerIn:parent; anchors.horizontalCenterOffset:2; text:"\uE768"; font.pixelSize:18; color:tile.hovered?"#10101a":"white" }
                         }
                         Favorite { visible:!!tile.modelData.fav && !grid.listMode; anchors { top:parent.top; left:parent.left; margins:8 } }
+                        Rectangle {   // tried this session and it would not play
+                            objectName:"wontPlay"
+                            visible:!!tile.modelData.bad; color:"#d8401a1a"; radius:7; border.color:"#ff8a6b"
+                            anchors { top:parent.top; right:parent.right; margins:8 }
+                            width:badText.width+16; height:24
+                            Caption { id:badText; anchors.centerIn:parent; text:"Won't play"; color:"white"; font.pixelSize:11; font.weight:700 }
+                        }
                         Progress { value:tile.modelData.progress||0 }
                         Rectangle {
                             visible:!grid.listMode; color:"#ca090d14"; radius:7; anchors { bottom:parent.bottom; right:parent.right; margins:9 }
@@ -1068,10 +1130,10 @@ ApplicationWindow {
                         scale:groupCard.hovered && motion?1.03:1
                         Behavior on scale { NumberAnimation { duration:180; easing.type:Easing.OutCubic } }
                         Loader {
-                            anchors.fill:parent; active:groupCard.album
-                            sourceComponent:Component { Sleeve { track:({fid:groupCard.modelData.fid, folder:groupCard.modelData.folder, art:groupCard.modelData.art}) } }
+                            anchors.fill:parent; active:groupCard.album || !!groupCard.modelData.art
+                            sourceComponent:Component { Sleeve { track:({fid:groupCard.modelData.fid, folder:groupCard.album?groupCard.modelData.folder:"", art:groupCard.modelData.art}) } }
                         }
-                        Initials { anchors.fill:parent; visible:!groupCard.album; name:groupCard.modelData.name||"" }
+                        Initials { anchors.fill:parent; visible:!groupCard.album && !groupCard.modelData.art; name:groupCard.modelData.name||"" }
                         Rectangle {
                             visible:groupCard.hovered
                             anchors { right:parent.right; bottom:parent.bottom; margins:10 }
@@ -1147,13 +1209,13 @@ ApplicationWindow {
     MediaPlayer {
         id:audio; objectName:"audio"
         onMediaStatusChanged:{
-            if (mediaStatus===MediaPlayer.EndOfMedia) nextTrack(true)
+            if (mediaStatus===MediaPlayer.EndOfMedia) { if (sleepAtEnd) sleepDone(); else nextTrack(true) }
             else if ((mediaStatus===MediaPlayer.LoadedMedia || mediaStatus===MediaPlayer.BufferedMedia) && pendingAudioSeek>0 && seekable) {
                 position=pendingAudioSeek; pendingAudioSeek=0
             }
         }
-        onPlayingChanged:function() { if (!audio.playing) saveQueuePlace() }
-        onErrorOccurred:notice("Cannot play this track. Check the file or codec.")
+        onPlayingChanged:function() { if (!audio.playing) saveQueuePlace(); else if (pipActive) video.pause() }   // one sound at a time
+        onErrorOccurred:{ let p=library.playbackProblem(song.fid||"", audio.error, audio.errorString); notice(p.reason||"Cannot play this track. Check the file or codec.") }
     }
     Dock { id: dock }
     MediaPlayer {
@@ -1172,7 +1234,7 @@ ApplicationWindow {
                 library.savePosition(file.fid, duration, duration)
                 resumedFrom=""
                 if (theater) setTheater(false)
-                if (nextVideo()>=0) upNext.begin()
+                if (nextVideo()>=0 && !pipActive) upNext.begin()
             }
         }
         onErrorOccurred:pendingResume=0
